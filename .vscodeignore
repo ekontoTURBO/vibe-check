@@ -1,4 +1,4 @@
-.vscode/**
+﻿.vscode/**
 .vscode-test/**
 out/**
 out-unit/**
@@ -24,3 +24,8 @@ DEVELOPMENT.md
 **/*.ts
 **/.vscode-test.*
 **/*.vsix
+# Exclude local scratch files and reports
+dashboard-state.png
+report.*
+audit.*
+*.log
