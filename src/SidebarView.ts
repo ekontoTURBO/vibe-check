@@ -31,7 +31,12 @@ export type LessonStartHandler = (
 	lessonId: string
 ) => Promise<QuizSession | null>;
 export type ReviewStartHandler = () => Promise<QuizSession | null>;
-export type ModuleGenerateHandler = (topic: Topic) => Promise<void>;
+export type ModuleGenerateHandler = (
+	topic: Topic,
+	opts?: { scope?: 'auto' | 'tour' | 'file' }
+) => Promise<void>;
+/** Lets the user pick a specific file (native quick-pick) to build a module from. */
+export type PickFileHandler = () => Promise<void>;
 export type TrackChangeHandler = (track: Track) => Promise<void>;
 export type SessionFinishHandler = (
 	session: QuizSession,
@@ -85,6 +90,7 @@ export class SidebarView implements vscode.WebviewViewProvider {
 	private lessonStartHandler: LessonStartHandler | null = null;
 	private reviewStartHandler: ReviewStartHandler | null = null;
 	private generateHandler: ModuleGenerateHandler | null = null;
+	private pickFileHandler: PickFileHandler | null = null;
 	private trackChangeHandler: TrackChangeHandler | null = null;
 	private sessionFinishHandler: SessionFinishHandler | null = null;
 	private wrongFeedbackHandler: WrongFeedbackHandler | null = null;
@@ -126,6 +132,9 @@ export class SidebarView implements vscode.WebviewViewProvider {
 	}
 	setGenerateHandler(h: ModuleGenerateHandler): void {
 		this.generateHandler = h;
+	}
+	setPickFileHandler(h: PickFileHandler): void {
+		this.pickFileHandler = h;
 	}
 	setTrackChangeHandler(h: TrackChangeHandler): void {
 		this.trackChangeHandler = h;
@@ -312,7 +321,15 @@ export class SidebarView implements vscode.WebviewViewProvider {
 				this.screen = { kind: 'home' };
 				await this.pushState();
 				if (this.generateHandler) {
-					await this.generateHandler(msg.topic);
+					await this.generateHandler(msg.topic, { scope: msg.scope });
+				}
+				return;
+			case 'pickFileModule':
+				this.telemetry?.track('sidebar.button_clicked', { button: 'pickFileModule', screen: this.screen.kind });
+				this.screen = { kind: 'home' };
+				await this.pushState();
+				if (this.pickFileHandler) {
+					await this.pickFileHandler();
 				}
 				return;
 			case 'startLesson': {
@@ -735,8 +752,12 @@ export class SidebarView implements vscode.WebviewViewProvider {
 	}
 
 	private async glowQuestion(q: Question | undefined, takeFocus: boolean): Promise<void> {
+		// Clear the previous question's highlight FIRST, unconditionally. Otherwise
+		// the early returns below (no range, or the file isn't open in a visible
+		// editor) leave the prior glow painted — which reads as "this question
+		// highlights the wrong lines, usually the previous question's".
+		this.clearGlow();
 		if (!q || !q.sourceFile || !q.lineRange) {
-			this.clearGlow();
 			return;
 		}
 
@@ -1116,7 +1137,8 @@ type ClientMessage =
 	| { type: 'closeModule' }
 	| { type: 'openPicker' }
 	| { type: 'closePicker' }
-	| { type: 'newModule'; topic: Topic }
+	| { type: 'newModule'; topic: Topic; scope?: 'auto' | 'tour' | 'file' }
+	| { type: 'pickFileModule' }
 	| { type: 'deleteModule'; moduleId: string }
 	| { type: 'cancelGeneration' }
 	| { type: 'rateQuestion'; questionId: string; rating: 'up' | 'down' }

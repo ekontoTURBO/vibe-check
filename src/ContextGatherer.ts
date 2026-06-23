@@ -1,9 +1,11 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { Capabilities, Topic } from './types';
+import { Capabilities, LineRange, Topic } from './types';
 
 const MAX_FILE_BYTES = 5000;
 const MAX_TOTAL_BYTES = 16000;
+/** Most files a single "tour" module spans — one lesson per file, capped to the max lesson count. */
+const MAX_TOUR_SEGMENTS = 5;
 
 /** Files we look for when generating Infrastructure / Security modules. Order matters — earlier wins on tie. */
 const INFRASTRUCTURE_CANDIDATES: string[] = [
@@ -106,11 +108,34 @@ const CONFIG_FILE_PATTERN =
 const SOURCE_FILE_PATTERN =
 	/\.(ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|kt|kts|cs|cpp|cc|cxx|c|h|hpp|rb|php|swift|dart|ex|exs|hs|scala|clj|lua|sh|bash|zsh)$/i;
 
-export interface GatheredContext {
+/** One code chunk a module quizzes on. Mirrors {@link import('./types').ModuleSegment}. */
+export interface GatheredSegment {
 	label: string;
 	content: string;
 	sourceFile?: string;
-	lineRange?: { start: number; end: number };
+	baseLine: number;
+	focusRange?: LineRange;
+}
+
+export interface GatheredContext {
+	/** Module-level label (e.g. file name, "Project architecture", "Codebase tour: 4 files"). */
+	label: string;
+	segments: GatheredSegment[];
+}
+
+/** What the caller can ask gather() to do. */
+export interface GatherOptions {
+	/** Pre-supplied code (selection / AI insertion). Skips file discovery. */
+	explicitCode?: string;
+	explicitFile?: string;
+	/** Editor line range of explicitCode (its first line = baseLine). */
+	explicitRange?: { start: number; end: number };
+	/** File-relative lines the questions should center on (e.g. the AI's inserted block). */
+	focusRange?: { start: number; end: number };
+	/** 'auto' (default) tours when there's no clear single subject; 'tour' forces a multi-file tour; 'file' forces the active file only. */
+	scope?: 'auto' | 'tour' | 'file';
+	/** Source files to deprioritize when picking representative files — defeats "same file every time". */
+	avoidFiles?: string[];
 }
 
 export async function detectCapabilities(): Promise<Capabilities> {
@@ -146,19 +171,28 @@ export function isTopicAvailable(topic: Topic, caps: Capabilities): boolean {
 }
 
 export class ContextGatherer {
-	async gather(topic: Topic, opts?: { explicitCode?: string; explicitFile?: string; explicitRange?: { start: number; end: number } }): Promise<GatheredContext> {
+	async gather(topic: Topic, opts?: GatherOptions): Promise<GatheredContext> {
 		if (opts?.explicitCode) {
-			return {
-				label: `Code from ${opts.explicitFile ? path.basename(opts.explicitFile) : 'selection'}`,
-				content: opts.explicitCode,
-				sourceFile: opts.explicitFile,
-				lineRange: opts.explicitRange,
-			};
+			const baseLine = opts.explicitRange?.start ?? 0;
+			const seg = this.makeSegment(
+				`Code from ${opts.explicitFile ? path.basename(opts.explicitFile) : 'selection'}`,
+				opts.explicitCode,
+				opts.explicitFile,
+				baseLine,
+				opts.focusRange
+			);
+			// "Pick a file" sends a whole file with no focus → split into parts so its
+			// lessons span the file. A deliberate selection (quizSelection, no scope)
+			// or a focused AI insertion stays as one segment.
+			if (!seg.focusRange && opts.scope === 'file') {
+				return regionContext(seg);
+			}
+			return { label: seg.label, segments: [seg] };
 		}
 
 		switch (topic) {
 			case 'code':
-				return this.gatherActiveFile();
+				return this.gatherCode(opts);
 			case 'infrastructure':
 				return this.gatherInfrastructure();
 			case 'tools':
@@ -170,33 +204,71 @@ export class ContextGatherer {
 		}
 	}
 
-	private async gatherActiveFile(): Promise<GatheredContext> {
+	private async gatherCode(opts?: GatherOptions): Promise<GatheredContext> {
 		const editor = vscode.window.activeTextEditor;
-		if (editor && editor.document.uri.scheme === 'file') {
-			const text = editor.selection.isEmpty
-				? editor.document.getText()
-				: editor.document.getText(editor.selection);
+		const scope = opts?.scope ?? 'auto';
+
+		// An explicit selection in the active editor is always a single-segment subject.
+		if (editor && editor.document.uri.scheme === 'file' && !editor.selection.isEmpty) {
+			const text = editor.document.getText(editor.selection);
 			if (text.trim().length >= 40) {
-				const truncated = this.truncate(text, MAX_FILE_BYTES);
-				const range = editor.selection.isEmpty
-					? { start: 0, end: editor.document.lineCount - 1 }
-					: { start: editor.selection.start.line, end: editor.selection.end.line };
-				return {
-					label: path.basename(editor.document.fileName),
-					content: truncated,
-					sourceFile: editor.document.fileName,
-					lineRange: range,
-				};
+				const seg = this.makeSegment(
+					path.basename(editor.document.fileName),
+					text,
+					editor.document.fileName,
+					editor.selection.start.line
+				);
+				return { label: seg.label, segments: [seg] };
 			}
 		}
 
-		// No useful editor — scan the workspace for a source file.
+		const activeSeg = this.activeFileSegment(editor);
+
+		// 'file' scope → just this file, split into parts so its lessons cover
+		// different regions instead of re-quizzing one spot.
+		if (scope === 'file' && activeSeg) {
+			return regionContext(activeSeg);
+		}
+
+		// Build a tour across the project so successive modules cover different
+		// code instead of re-quizzing one chunk. Anchor on the active file (most
+		// relevant to what the learner is doing), then add other representative
+		// files, deprioritizing recently-quizzed ones.
 		const folders = vscode.workspace.workspaceFolders;
 		if (!folders || folders.length === 0) {
+			if (activeSeg) {
+				return regionContext(activeSeg);
+			}
 			throw new Error('Open a source file or workspace folder to generate a code lesson.');
 		}
-		const sourceFile = await this.findRepresentativeSourceFile(folders[0].uri);
-		if (!sourceFile) {
+
+		const avoid = new Set((opts?.avoidFiles ?? []).map(normalizePath));
+		const segments: GatheredSegment[] = [];
+		const used = new Set<string>();
+		if (activeSeg && scope !== 'tour') {
+			segments.push(activeSeg);
+			if (activeSeg.sourceFile) {
+				used.add(normalizePath(activeSeg.sourceFile));
+			}
+		}
+
+		const files = await this.findRepresentativeSourceFiles(folders[0].uri, MAX_TOUR_SEGMENTS);
+		// Files we haven't used and aren't asked to avoid come first; avoided ones
+		// are kept as a fallback so we never come back empty.
+		const fresh = files.filter((f) => !used.has(normalizePath(f.path)) && !avoid.has(normalizePath(f.path)));
+		const stale = files.filter((f) => !used.has(normalizePath(f.path)) && avoid.has(normalizePath(f.path)));
+		for (const f of [...fresh, ...stale]) {
+			if (segments.length >= MAX_TOUR_SEGMENTS) {
+				break;
+			}
+			if (used.has(normalizePath(f.path))) {
+				continue;
+			}
+			used.add(normalizePath(f.path));
+			segments.push(this.makeSegment(path.basename(f.path), f.content, f.path, 0));
+		}
+
+		if (segments.length === 0) {
 			throw new Error(
 				"Couldn't find a source file in this workspace to quiz on. " +
 					'Vibe Check looks for `.ts/.js/.py/.go/.rs/.java/...` files (skipping `node_modules`, `dist`, etc). ' +
@@ -204,12 +276,32 @@ export class ContextGatherer {
 					"Or right-click selected code and choose 'Vibe Check: Quiz Me On Selection'."
 			);
 		}
-		return {
-			label: path.basename(sourceFile.path),
-			content: this.truncate(sourceFile.content, MAX_FILE_BYTES),
-			sourceFile: sourceFile.path,
-			lineRange: { start: 0, end: sourceFile.content.split('\n').length - 1 },
-		};
+
+		// If the tour collapsed to a single file (small project, or only the active
+		// file qualified), split that file into regions so the module still covers
+		// multiple PARTS of it rather than re-quizzing one spot across every lesson.
+		if (segments.length === 1) {
+			return regionContext(segments[0]);
+		}
+
+		return { label: `Codebase tour · ${segments.length} files`, segments };
+	}
+
+	/** The active editor's whole file as a segment, or null if there's no useful editor. */
+	private activeFileSegment(editor: vscode.TextEditor | undefined): GatheredSegment | null {
+		if (!editor || editor.document.uri.scheme !== 'file') {
+			return null;
+		}
+		const text = editor.document.getText();
+		if (text.trim().length < 40) {
+			return null;
+		}
+		return this.makeSegment(
+			path.basename(editor.document.fileName),
+			text,
+			editor.document.fileName,
+			0
+		);
 	}
 
 	private async gatherInfrastructure(): Promise<GatheredContext> {
@@ -258,18 +350,10 @@ export class ContextGatherer {
 					devDependencies: parsed.devDependencies,
 					engines: parsed.engines,
 				};
-				return {
-					label,
-					content: JSON.stringify(trimmed, null, 2),
-					sourceFile: found.path,
-				};
+				return this.singleSegmentContext(label, JSON.stringify(trimmed, null, 2), found.path);
 			}
 
-			return {
-				label,
-				content: this.truncate(found.content, MAX_FILE_BYTES),
-				sourceFile: found.path,
-			};
+			return this.singleSegmentContext(label, this.truncate(found.content, MAX_FILE_BYTES), found.path);
 		}
 
 		throw new Error(
@@ -341,10 +425,7 @@ export class ContextGatherer {
 			total += trimmed.length;
 		}
 
-		return {
-			label: 'Project architecture',
-			content: parts.join('\n\n'),
-		};
+		return this.singleSegmentContext('Project architecture', parts.join('\n\n'));
 	}
 
 	private async gatherSecurity(): Promise<GatheredContext> {
@@ -352,12 +433,9 @@ export class ContextGatherer {
 		if (editor && editor.document.uri.scheme === 'file') {
 			const text = editor.document.getText();
 			if (text.trim().length > 40) {
-				return {
-					label: `Security review of ${path.basename(editor.document.fileName)}`,
-					content: this.truncate(text, MAX_FILE_BYTES),
-					sourceFile: editor.document.fileName,
-					lineRange: { start: 0, end: editor.document.lineCount - 1 },
-				};
+				const label = `Security review of ${path.basename(editor.document.fileName)}`;
+				const seg = this.makeSegment(label, text, editor.document.fileName, 0);
+				return { label, segments: [seg] };
 			}
 		}
 
@@ -368,12 +446,9 @@ export class ContextGatherer {
 		}
 		const sourceFile = await this.findRepresentativeSourceFile(folders[0].uri);
 		if (sourceFile) {
-			return {
-				label: `Security review of ${path.basename(sourceFile.path)}`,
-				content: this.truncate(sourceFile.content, MAX_FILE_BYTES),
-				sourceFile: sourceFile.path,
-				lineRange: { start: 0, end: sourceFile.content.split('\n').length - 1 },
-			};
+			const label = `Security review of ${path.basename(sourceFile.path)}`;
+			const seg = this.makeSegment(label, sourceFile.content, sourceFile.path, 0);
+			return { label, segments: [seg] };
 		}
 
 		// Last resort — review whatever config files we can find.
@@ -383,9 +458,32 @@ export class ContextGatherer {
 	private async findRepresentativeSourceFile(
 		root: vscode.Uri
 	): Promise<{ path: string; content: string } | null> {
-		// Fast path: check the well-known top-level directories first. This
-		// is instant for projects with conventional layouts (src/, lib/,
-		// app/, source/, root) and avoids the recursive glob.
+		const all = await this.findRepresentativeSourceFiles(root, 1);
+		return all[0] ?? null;
+	}
+
+	/**
+	 * Returns up to `limit` representative source files, shallowest-first (top-level
+	 * files are more representative than deeply-nested utilities). Used both for a
+	 * single pick and to build a multi-file codebase tour.
+	 */
+	private async findRepresentativeSourceFiles(
+		root: vscode.Uri,
+		limit: number
+	): Promise<Array<{ path: string; content: string }>> {
+		const out: Array<{ path: string; content: string }> = [];
+		const seen = new Set<string>();
+		const push = (f: { path: string; content: string }) => {
+			const key = normalizePath(f.path);
+			if (seen.has(key)) {
+				return;
+			}
+			seen.add(key);
+			out.push(f);
+		};
+
+		// Fast path: well-known top-level directories. Instant for conventional
+		// layouts (src/, lib/, app/, source/, root) — avoids the recursive glob.
 		const fastDirs = [
 			vscode.Uri.joinPath(root, 'src'),
 			vscode.Uri.joinPath(root, 'lib'),
@@ -394,18 +492,23 @@ export class ContextGatherer {
 			root,
 		];
 		for (const dir of fastDirs) {
-			const file = await this.firstSourceFileIn(dir);
-			if (file) {
-				return file;
+			if (out.length >= limit) {
+				return out;
 			}
+			const files = await this.sourceFilesIn(dir, limit - out.length);
+			for (const f of files) {
+				push(f);
+			}
+		}
+		if (out.length >= limit) {
+			return out.slice(0, limit);
 		}
 
 		// Slow path: recursive workspace glob. Catches monorepos, Next.js
 		// (`pages/`, `components/`, `app/api/`), Django (`apps/myapp/`),
 		// Rust workspaces (`crates/foo/src/`), Java (`src/main/java/...`),
-		// Go (`cmd/foo/`, `internal/...`), and anything else with sources
-		// nested deeper than the fast path checks. Respects the user's
-		// `files.exclude` setting and ignores the obvious junk directories.
+		// Go (`cmd/foo/`, `internal/...`), and anything nested deeper than the
+		// fast path checks. Respects `files.exclude` and ignores obvious junk.
 		try {
 			const include = new vscode.RelativePattern(
 				root,
@@ -413,8 +516,6 @@ export class ContextGatherer {
 			);
 			const exclude =
 				'**/{node_modules,dist,out,build,.next,.nuxt,.svelte-kit,.turbo,.cache,vendor,target,coverage,__pycache__,.venv,venv,env,bin,obj,.gradle,Pods,DerivedData}/**';
-			// 50 is enough to find SOMETHING substantive on any real project,
-			// but small enough that a slow filesystem doesn't make this hang.
 			const candidates = await vscode.workspace.findFiles(include, exclude, 50);
 			// Sort by depth (shallow first) — top-level files are usually more
 			// representative of the project than deeply-nested utilities.
@@ -422,40 +523,50 @@ export class ContextGatherer {
 				.map((uri) => ({ uri, depth: uri.path.split('/').length }))
 				.sort((a, b) => a.depth - b.depth);
 			for (const { uri } of ranked) {
+				if (out.length >= limit) {
+					break;
+				}
+				if (seen.has(normalizePath(uri.fsPath))) {
+					continue;
+				}
 				const content = await this.readFile(uri);
 				if (content && content.trim().length >= 100) {
-					return { path: uri.fsPath, content };
+					push({ path: uri.fsPath, content });
 				}
 			}
 		} catch (err) {
 			console.warn('[VibeCheck] findFiles fallback failed:', err);
 		}
 
-		return null;
+		return out.slice(0, limit);
 	}
 
-	private async firstSourceFileIn(
-		dir: vscode.Uri
-	): Promise<{ path: string; content: string } | null> {
+	private async sourceFilesIn(
+		dir: vscode.Uri,
+		limit: number
+	): Promise<Array<{ path: string; content: string }>> {
+		const out: Array<{ path: string; content: string }> = [];
 		try {
 			const entries = await vscode.workspace.fs.readDirectory(dir);
 			const files = entries
 				.filter(
-					([name, type]) =>
-						type === vscode.FileType.File && SOURCE_FILE_PATTERN.test(name)
+					([name, type]) => type === vscode.FileType.File && SOURCE_FILE_PATTERN.test(name)
 				)
 				.map(([name]) => name);
 			for (const name of files) {
+				if (out.length >= limit) {
+					break;
+				}
 				const fileUri = vscode.Uri.joinPath(dir, name);
 				const content = await this.readFile(fileUri);
 				if (content && content.trim().length >= 100) {
-					return { path: fileUri.fsPath, content };
+					out.push({ path: fileUri.fsPath, content });
 				}
 			}
 		} catch {
 			// directory doesn't exist or unreadable
 		}
-		return null;
+		return out;
 	}
 
 	private async collectFiles(paths: string[], label: string): Promise<GatheredContext> {
@@ -487,12 +598,9 @@ export class ContextGatherer {
 						'Try the Code or Architecture topic instead, or open a project that has a build/config file.'
 				);
 			}
-			return { label, content: fallback.join('\n\n') };
+			return this.singleSegmentContext(label, fallback.join('\n\n'));
 		}
-		return {
-			label,
-			content: parts.join('\n\n'),
-		};
+		return this.singleSegmentContext(label, parts.join('\n\n'));
 	}
 
 	private async scanWorkspaceForConfigs(root: vscode.Uri): Promise<string[]> {
@@ -571,10 +679,199 @@ export class ContextGatherer {
 		return lines.join('\n');
 	}
 
+	/** Wrap a single blob (config/architecture topics) as a one-segment context. */
+	private singleSegmentContext(label: string, content: string, sourceFile?: string): GatheredContext {
+		return { label, segments: [{ label, content, sourceFile, baseLine: 0 }] };
+	}
+
+	/**
+	 * Build a segment, applying truncation so it fits the per-segment budget.
+	 * When a focus range is supplied (e.g. an AI insertion) the kept window is
+	 * centered on the focus rather than the file head, so the lines the learner
+	 * actually needs to understand are never the ones that get cut.
+	 *
+	 * @param fileFocus file-relative (absolute editor) lines to center on.
+	 */
+	private makeSegment(
+		label: string,
+		content: string,
+		sourceFile: string | undefined,
+		baseLine: number,
+		fileFocus?: { start: number; end: number }
+	): GatheredSegment {
+		const lineCount = content.split('\n').length;
+		// Convert file-relative focus to content-relative (1-indexed inclusive), clamped.
+		let focus: LineRange | undefined;
+		if (fileFocus) {
+			const start = Math.max(1, fileFocus.start - baseLine + 1);
+			const end = Math.min(lineCount, Math.max(start, fileFocus.end - baseLine + 1));
+			focus = { start, end };
+		}
+
+		if (content.length <= MAX_FILE_BYTES) {
+			return { label, content, sourceFile, baseLine, focusRange: focus };
+		}
+
+		if (focus) {
+			const win = windowAroundFocus(content, focus, MAX_FILE_BYTES);
+			return {
+				label,
+				content: win.content,
+				sourceFile,
+				baseLine: baseLine + win.lineOffset,
+				focusRange: win.focusRange,
+			};
+		}
+
+		return {
+			label,
+			content: truncateAtLineBoundary(content, MAX_FILE_BYTES),
+			sourceFile,
+			baseLine,
+			focusRange: undefined,
+		};
+	}
+
 	private truncate(s: string, max: number): string {
 		if (s.length <= max) {
 			return s;
 		}
 		return s.slice(0, max) + `\n\n... [truncated, ${s.length - max} more chars]`;
 	}
+}
+
+/** Normalize a path for set membership comparisons (case-insensitive, forward slashes). */
+function normalizePath(p: string): string {
+	return p.replace(/\\/g, '/').toLowerCase();
+}
+
+/** Build a GatheredContext from one file segment, splitting it into region segments when it's big enough that a single shared chunk would make every lesson repeat. */
+function regionContext(seg: GatheredSegment): GatheredContext {
+	const regions = splitIntoRegions(seg, MAX_TOUR_SEGMENTS);
+	if (regions.length <= 1) {
+		return { label: seg.label, segments: [seg] };
+	}
+	const base = seg.sourceFile ? path.basename(seg.sourceFile) : seg.label;
+	return { label: `${base} · ${regions.length} parts`, segments: regions };
+}
+
+/**
+ * Split one file segment into up to `maxRegions` line-aligned regions so a
+ * module covers DIFFERENT PARTS of the file across its lessons instead of
+ * re-quizzing one spot. Returns `[seg]` unchanged when the file is too small to
+ * be worth partitioning, or when it carries a focusRange (an AI insertion we
+ * deliberately want every question to center on).
+ */
+export function splitIntoRegions(seg: GatheredSegment, maxRegions: number): GatheredSegment[] {
+	if (seg.focusRange) {
+		return [seg];
+	}
+	const lines = seg.content.split('\n');
+	// Small files: one focused lesson over the whole thing reads better than slivers.
+	if (seg.content.length < 2500 || lines.length < 40) {
+		return [seg];
+	}
+	const regions = Math.min(maxRegions, seg.content.length < 6000 ? 3 : 4);
+	if (regions < 2) {
+		return [seg];
+	}
+	const per = Math.ceil(lines.length / regions);
+	const out: GatheredSegment[] = [];
+	for (let i = 0; i < lines.length; i += per) {
+		const end = Math.min(lines.length, i + per);
+		const chunk = lines.slice(i, end).join('\n');
+		if (chunk.trim().length < 40) {
+			continue;
+		}
+		const base = seg.sourceFile ? path.basename(seg.sourceFile) : seg.label;
+		out.push({
+			label: `${base} · lines ${seg.baseLine + i + 1}-${seg.baseLine + end}`,
+			content: chunk,
+			sourceFile: seg.sourceFile,
+			baseLine: seg.baseLine + i,
+			focusRange: undefined,
+		});
+	}
+	return out.length >= 2 ? out : [seg];
+}
+
+/**
+ * Keep a window of lines centered on `focus` (1-indexed, content-relative) that
+ * fits within `maxBytes`, expanding outward symmetrically. Returns the new
+ * content, how many leading lines were dropped (lineOffset, to adjust baseLine),
+ * and the focus range remapped into the new content's coordinates.
+ */
+export function windowAroundFocus(
+	content: string,
+	focus: LineRange,
+	maxBytes: number
+): { content: string; lineOffset: number; focusRange: LineRange } {
+	const lines = content.split('\n');
+	const fs = Math.max(0, focus.start - 1); // 0-indexed inclusive
+	const fe = Math.min(lines.length - 1, focus.end - 1);
+
+	let lo = fs;
+	let hi = fe;
+	let size = lines.slice(lo, hi + 1).join('\n').length;
+
+	// Grow outward one line at a time, alternating sides, until the budget is hit.
+	let grewBelow = true;
+	let grewAbove = true;
+	while (size < maxBytes && (grewAbove || grewBelow)) {
+		grewAbove = false;
+		grewBelow = false;
+		if (lo > 0) {
+			const candidate = size + lines[lo - 1].length + 1;
+			if (candidate <= maxBytes) {
+				lo--;
+				size = candidate;
+				grewAbove = true;
+			}
+		}
+		if (hi < lines.length - 1) {
+			const candidate = size + lines[hi + 1].length + 1;
+			if (candidate <= maxBytes) {
+				hi++;
+				size = candidate;
+				grewBelow = true;
+			}
+		}
+	}
+
+	let kept = lines.slice(lo, hi + 1);
+	let prefix = '';
+	let suffix = '';
+	if (lo > 0) {
+		prefix = `... [${lo} earlier line${lo === 1 ? '' : 's'} omitted]\n`;
+	}
+	if (hi < lines.length - 1) {
+		const rest = lines.length - 1 - hi;
+		suffix = `\n... [${rest} later line${rest === 1 ? '' : 's'} omitted]`;
+	}
+	// The omission notes don't shift code line numbers because they're prepended/
+	// appended as separate strings; the kept code still starts at `lo`.
+	const body = kept.join('\n');
+	return {
+		content: prefix + body + suffix,
+		lineOffset: lo,
+		// focus remaps into kept-code coordinates; +1 line if we added a prefix note.
+		focusRange: {
+			start: focus.start - lo + (prefix ? 1 : 0),
+			end: focus.end - lo + (prefix ? 1 : 0),
+		},
+	};
+}
+
+/** Truncate to maxBytes but snap back to the last full line so we never cut mid-statement. */
+export function truncateAtLineBoundary(s: string, maxBytes: number): string {
+	if (s.length <= maxBytes) {
+		return s;
+	}
+	let cut = s.lastIndexOf('\n', maxBytes);
+	if (cut < maxBytes * 0.5) {
+		// No newline anywhere near the budget (minified?) — hard cut.
+		cut = maxBytes;
+	}
+	const omitted = s.length - cut;
+	return s.slice(0, cut) + `\n\n... [truncated, ${omitted} more chars]`;
 }

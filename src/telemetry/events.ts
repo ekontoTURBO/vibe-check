@@ -137,6 +137,8 @@ export interface EventPropMap {
 		source: 'manual' | 'auto-pulse' | 'selection';
 		mixed: boolean;
 		contextChars: number;
+		/** Number of code segments (files) the module spans — >1 means a codebase tour. */
+		segments: number;
 		lessonCount: number;
 		questionsPerLesson: number;
 	};

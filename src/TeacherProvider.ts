@@ -5,6 +5,7 @@ import {
 	LineRange,
 	Module,
 	ModuleLesson,
+	ModuleSegment,
 	MultipleChoiceQuestion,
 	Question,
 	Topic,
@@ -122,11 +123,17 @@ export function pickMixedTopics(lessonCount: number): Topic[] {
 export interface ModuleSkeletonOptions {
 	topic: Topic;
 	track: Track;
-	context: string;
-	contextLabel: string;
+	/**
+	 * Code the module covers. Multiple segments → a multi-file "tour" (one lesson
+	 * per file). When omitted, the legacy {@link context}/{@link contextLabel}
+	 * fields are wrapped into a single segment (keeps older callers/tests working).
+	 */
+	segments?: ModuleSegment[];
+	context?: string;
+	contextLabel?: string;
 	sourceFile?: string;
 	baseLine?: number;
-	/** When provided, generates a mixed-topic skeleton instead of a single-topic one. */
+	/** When provided (and not a multi-file tour), generates a mixed-topic skeleton instead of a single-topic one. */
 	topicMix?: Topic[];
 }
 
@@ -134,16 +141,30 @@ export class TeacherProvider {
 	constructor(private llm: LLMService) {}
 
 	async generateModuleSkeleton(opts: ModuleSkeletonOptions): Promise<Module> {
-		const size = sizeForContext(opts.context.length);
-		const isMixed = !!opts.topicMix && opts.topicMix.length > 1;
-		const lessonTopics = isMixed
-			? (opts.topicMix as Topic[]).slice(0, size.lessons)
-			: Array(size.lessons).fill(opts.topic);
+		const segments = normalizeSegments(opts);
+		const isTour = segments.length > 1;
+		// A tour is one lesson per file; a single chunk sizes lessons by its length.
+		const avgLen = Math.round(
+			segments.reduce((n, s) => n + s.content.length, 0) / Math.max(1, segments.length)
+		);
+		const size = sizeForContext(isTour ? avgLen : segments[0].content.length);
+		const lessonCount = isTour ? segments.length : size.lessons;
 
-		const system = isMixed
-			? this.buildMixedSkeletonSystemPrompt(lessonTopics, opts.track, size.lessons)
-			: this.buildSkeletonSystemPrompt(opts.topic, opts.track, size.lessons);
-		const user = this.buildContextPrompt(opts.contextLabel, opts.context);
+		// Mixed-angle only applies to a single chunk examined from several angles;
+		// a tour already varies the material file-by-file.
+		const isMixed = !isTour && !!opts.topicMix && opts.topicMix.length > 1;
+		const lessonTopics = isMixed
+			? (opts.topicMix as Topic[]).slice(0, lessonCount)
+			: Array(lessonCount).fill(opts.topic);
+
+		const system = isTour
+			? this.buildTourSkeletonSystemPrompt(segments, opts.track)
+			: isMixed
+				? this.buildMixedSkeletonSystemPrompt(lessonTopics, opts.track, lessonCount)
+				: this.buildSkeletonSystemPrompt(opts.topic, opts.track, lessonCount);
+		const user = isTour
+			? this.buildSegmentsOverviewPrompt(segments)
+			: this.buildContextPrompt(segments[0].label, segments[0].content);
 
 		const attempt = async (): Promise<ParsedSkeleton> => {
 			const raw = await this.llm.complete({
@@ -153,7 +174,7 @@ export class TeacherProvider {
 				kind: 'skeleton',
 				expectJson: true,
 			});
-			return this.parseSkeleton(raw, size.lessons);
+			return this.parseSkeleton(raw, lessonCount);
 		};
 
 		let parsed: ParsedSkeleton;
@@ -174,18 +195,23 @@ export class TeacherProvider {
 			objective: l.objective,
 			state: i === 0 ? 'available' : 'locked',
 			topic: isMixed ? lessonTopics[i] ?? opts.topic : undefined,
+			// A tour maps lesson i → file i; otherwise every lesson shares segment 0.
+			segmentIndex: isTour ? i : 0,
 		}));
 
+		const head = segments[0];
 		return {
 			id: moduleId,
 			title: parsed.title || `${capitalize(opts.topic)} (${opts.track})`,
 			topic: opts.topic,
 			track: opts.track,
 			lessons,
-			context: opts.context,
-			contextLabel: opts.contextLabel,
-			sourceFile: opts.sourceFile,
-			baseLine: opts.baseLine ?? 0,
+			segments,
+			// Legacy mirror fields (display + pre-segment loaders).
+			context: head.content,
+			contextLabel: head.label,
+			sourceFile: head.sourceFile,
+			baseLine: head.baseLine,
 			createdAt: Date.now(),
 			topicMix: isMixed ? lessonTopics : undefined,
 			questionsPerLesson: size.questionsPerLesson,
@@ -217,6 +243,9 @@ Now write the personalized explanation of WHY their answer is wrong.`;
 		const questionsPerLesson = module.questionsPerLesson ?? 5;
 		const lessonTopic = lesson.topic ?? module.topic;
 		const minQuestions = Math.min(2, questionsPerLesson);
+		// Each lesson quizzes only its own segment — so the module can span many
+		// files while this single LLM call stays small and grounded in one chunk.
+		const segment = resolveSegment(module, lesson);
 
 		const attempt = async (strict: boolean): Promise<ParsedQuestion[]> => {
 			const system = this.buildLessonSystemPrompt(
@@ -224,9 +253,10 @@ Now write the personalized explanation of WHY their answer is wrong.`;
 				lesson,
 				lessonTopic,
 				questionsPerLesson,
+				segment.focusRange,
 				strict
 			);
-			const user = this.buildContextPrompt(module.contextLabel, module.context);
+			const user = this.buildContextPrompt(segment.label, segment.content);
 			const maxTokens = Math.min(2000, 350 + questionsPerLesson * 280);
 			const raw = await this.llm.complete({ system, user, maxTokens, kind: 'lesson', expectJson: true });
 			return this.parseQuestions(raw);
@@ -246,9 +276,7 @@ Now write the personalized explanation of WHY their answer is wrong.`;
 			}
 		}
 
-		return parsed.map((p, i) =>
-			this.toQuestion(p, module, lesson, lessonTopic, module.baseLine, i)
-		);
+		return parsed.map((p, i) => this.toQuestion(p, module, lesson, lessonTopic, segment, i));
 	}
 
 	private buildSkeletonSystemPrompt(topic: Topic, track: Track, lessonCount: number): string {
@@ -309,23 +337,85 @@ RULES
 - Match difficulty to the track.`;
 	}
 
+	/**
+	 * Skeleton for a multi-file "tour": one lesson per file, in order, so the
+	 * learner moves across the codebase instead of drilling one chunk repeatedly.
+	 */
+	private buildTourSkeletonSystemPrompt(segments: ModuleSegment[], track: Track): string {
+		const first = segments[0]?.sourceFile;
+		const oneFile = !!first && segments.every((s) => s.sourceFile === first);
+		const unit = oneFile ? 'region' : 'file';
+		const lessonLines = segments
+			.map((s, i) => `  Lesson ${i + 1}: ${s.label} — quiz on THIS ${unit}'s behavior and role.`)
+			.join('\n');
+		const intro = oneFile
+			? `You are designing a Duolingo-style WALKTHROUGH of a single file for the "Vibe Check" extension. The module covers ${segments.length} DIFFERENT regions of the SAME file, ONE region per lesson, unlocked sequentially. The point is to cover the WHOLE file across the lessons — never re-quiz the same part twice.`
+			: `You are designing a Duolingo-style CODEBASE TOUR for the "Vibe Check" extension. The module walks the learner across ${segments.length} different files of their project, ONE file per lesson, unlocked sequentially. The point is breadth — the learner should understand how several parts of the codebase work, not just one snippet.`;
+		return `${intro}
+
+MODULE SPEC
+- ${segments.length} lessons, each tied to a DIFFERENT ${unit} (in the order below — DO NOT REORDER).
+- Track (difficulty): ${track} — ${TRACK_GUIDE[track]}
+
+LESSONS (one per ${unit}, in order):
+${lessonLines}
+
+RETURN ONLY JSON (no fences, no prose):
+{
+  "title": "Module title (3-6 words capturing what this ${oneFile ? 'file' : 'part of the codebase'} does)",
+  "lessons": [
+    { "title": "Lesson title (2-4 words, name the ${unit}'s job)", "objective": "1 sentence: what the learner masters about THIS ${unit}" }
+    // ${segments.length} entries total, in the order above
+  ]
+}
+
+RULES
+- Each lesson covers its OWN ${unit}. Don't merge ${oneFile ? 'regions' : 'files'} or drift between them.
+- Title each lesson by what that ${unit} DOES (e.g. "Question parsing", "Spaced repetition") — not "Lesson 1", not raw line numbers or filenames.
+- Objectives focus on BEHAVIOR / CONTROL FLOW / RESPONSIBILITIES — not naming, comments, or syntax trivia.
+- Match difficulty to the track.`;
+	}
+
+	/** Compact overview of every segment (label + short excerpt) — enough to title/scope lessons without shipping full file bodies to the skeleton call. */
+	private buildSegmentsOverviewPrompt(segments: ModuleSegment[]): string {
+		const blocks = segments
+			.map((s, i) => {
+				const excerpt = s.content.split('\n').slice(0, 25).join('\n');
+				const more = s.content.split('\n').length > 25 ? '\n... [more below — full file shown when its lesson generates]' : '';
+				return `FILE ${i + 1} — ${s.label}:\n"""\n${excerpt}${more}\n"""`;
+			})
+			.join('\n\n');
+		return `These are the ${segments.length} files this tour will cover, in order. Use them to title and scope one lesson per file.
+
+${blocks}
+
+Generate the module skeleton now.`;
+	}
+
 	private buildLessonSystemPrompt(
 		module: Module,
 		lesson: ModuleLesson,
 		lessonTopic: Topic,
 		questionsPerLesson: number,
+		focusRange: LineRange | undefined,
 		strict = false
 	): string {
 		const minQ = Math.min(2, questionsPerLesson);
 		const headerCountLine = strict
 			? `You MUST return BETWEEN ${minQ} AND ${questionsPerLesson} questions. Returning fewer than ${minQ} is invalid output. A previous attempt failed for this exact reason — do not return only one question.`
 			: `Return up to ${questionsPerLesson} questions, minimum ${minQ}.`;
+		// When the learner's AI just inserted a specific block, center the lesson
+		// on understanding THAT block while using the surrounding file as context —
+		// instead of quizzing the inserted lines in isolation.
+		const focusLine = focusRange
+			? `\nFOCUS: lines ${focusRange.start}-${focusRange.end} of the code below were just written for the learner by an AI assistant. Center your questions on understanding THAT block — what it does, why it's there, how it interacts with the surrounding code. Use the rest of the file only as supporting context; don't quiz trivia about the parts outside the focus.\n`
+			: '';
 		return `You are generating closed questions for ONE specific lesson in a Duolingo-style module. ${headerCountLine}
 
 MODULE: "${module.title}"
 THIS LESSON's TOPIC ANGLE: ${lessonTopic} — ${TOPIC_GUIDE[lessonTopic]}
 TRACK: ${module.track} — ${TRACK_GUIDE[module.track]}
-
+${focusLine}
 THIS LESSON (lesson ${lesson.index + 1})
 - Title: "${lesson.title}"
 - Objective: ${lesson.objective}
@@ -357,12 +447,13 @@ QUESTION TYPES (mix freely — variety is good, but only when it fits):
      "prompt": "Reorder these lines to ...",
      "correctSequence": ["line1","line2","line3"],
      "explanation": "1-3 sentences",
-     "lineRange": { "start": number, "end": number }   // OPTIONAL
+     "lineRange": { "start": number, "end": number }   // REQUIRED — the source lines being reordered (≥3 lines)
    }
 
 3. fill-blank — learner picks the missing token/expression that completes a code snippet.
    Show 2-5 lines of code BEFORE the blank and 0-3 lines AFTER. The blank should be a meaningful expression, condition, call, or argument — NOT a variable name or string literal.
    Options must be 4 plausible candidates that all parse correctly in context; only one preserves the intended behavior.
+   The lineRange is REQUIRED and must point to the lines IN THE SOURCE where this snippet lives, spanning ≥3 lines — it's what highlights the code in the editor.
    {
      "type": "fill-blank",
      "prompt": "What expression completes the gap so this validates input correctly?" (or similar),
@@ -371,7 +462,7 @@ QUESTION TYPES (mix freely — variety is good, but only when it fits):
      "options": ["user.id","user.id != null","'id' in user","Object.hasOwn(user, 'id')"],
      "correctIndex": 1,
      "explanation": "...",
-     "lineRange": { "start": number, "end": number }   // OPTIONAL
+     "lineRange": { "start": number, "end": number }   // REQUIRED — the source lines this gap belongs to (≥3 lines)
    }
 
 OUTPUT — raw JSON, no fences:
@@ -381,9 +472,10 @@ ${QUALITY_RULES}
 
 RULES
 - All questions answerable from the provided context. No outside knowledge required.
-- Stay laser-focused on this lesson's objective and angle. Do not drift to a different aspect of the code.
+- COVERAGE (critical): the questions in this lesson MUST survey DIFFERENT parts of the code. Each question targets a DISTINCT, non-overlapping section — a different function, branch, block, or line range. NEVER ask two questions about the same lines or the same construct. ${focusRange ? 'Spread them across the FOCUS block identified above.' : 'Deliberately walk the breadth of the snippet — pick something from the early lines, something from the middle, and something from the later lines — instead of clustering on the first thing you see.'}
+- Realize the lesson's objective through these different concrete parts of the code. Stay on the objective/angle, but never re-quiz one spot.
 - Match difficulty to the track precisely.
-- For multiple-choice, ALWAYS provide a lineRange spanning ≥3 lines (or whole context if shorter).`;
+- EVERY question (multiple-choice, fill-blank, AND code-order) MUST include a lineRange spanning ≥3 lines (or the whole snippet if shorter) — it is what highlights the relevant code in the editor, so a missing or single-line range leaves the learner with nothing (or the wrong lines) highlighted. The lineRanges of the questions in this lesson MUST NOT overlap each other — distinct sections, distinct ranges.`;
 	}
 
 	private buildContextPrompt(label: string, context: string): string {
@@ -582,18 +674,32 @@ Generate now.`;
 		module: Module,
 		lesson: ModuleLesson,
 		lessonTopic: Topic,
-		baseLine: number,
+		segment: ModuleSegment,
 		index: number
 	): Question {
 		const id = `q-${lesson.id}-${index}-${Math.random().toString(36).slice(2, 6)}`;
 
-		// Slice the inline code snippet from module.context BEFORE adjusting line range to editor coords.
-		const codeSnippet = sliceContextLines(module.context, p.lineRange);
+		// The model GUESSES line numbers — it never sees them in the prompt — so its
+		// lineRange is unreliable and routinely points at the wrong code (e.g. it
+		// highlighted `__init__` for a question about `fetch_all`). For fill-blank
+		// the gap's own code (codeBefore/codeAfter) is reliable TEXT, so locate that
+		// in the segment and PREFER it over the model's guess. Fall back to the
+		// guess only when the code can't be found.
+		let effRange = p.lineRange;
+		if (p.type === 'fill-blank') {
+			const derived = deriveRangeFromCode(segment.content, p.codeBefore, p.codeAfter);
+			if (derived) {
+				effRange = derived;
+			}
+		}
 
-		const lineRange = p.lineRange
+		// Slice the inline code snippet from THIS segment BEFORE adjusting line range to editor coords.
+		const codeSnippet = sliceContextLines(segment.content, effRange);
+
+		const lineRange = effRange
 			? {
-					start: baseLine + Math.max(0, p.lineRange.start - 1),
-					end: baseLine + Math.max(0, p.lineRange.end - 1),
+					start: segment.baseLine + Math.max(0, effRange.start - 1),
+					end: segment.baseLine + Math.max(0, effRange.end - 1),
 			  }
 			: undefined;
 
@@ -605,7 +711,7 @@ Generate now.`;
 			topic: lessonTopic,
 			moduleId: module.id,
 			lessonId: lesson.id,
-			sourceFile: module.sourceFile,
+			sourceFile: segment.sourceFile,
 			lineRange,
 			codeSnippet,
 			createdAt: Date.now(),
@@ -641,6 +747,36 @@ Generate now.`;
 		};
 		return q;
 	}
+}
+
+/** Normalize skeleton options into segments — wrapping the legacy single-context API when needed. */
+function normalizeSegments(opts: ModuleSkeletonOptions): ModuleSegment[] {
+	if (opts.segments && opts.segments.length > 0) {
+		return opts.segments;
+	}
+	return [
+		{
+			label: opts.contextLabel ?? 'context',
+			content: opts.context ?? '',
+			sourceFile: opts.sourceFile,
+			baseLine: opts.baseLine ?? 0,
+		},
+	];
+}
+
+/** Resolve the segment a lesson covers, falling back to legacy module.context for pre-segment modules. */
+function resolveSegment(module: Module, lesson: ModuleLesson): ModuleSegment {
+	const idx = lesson.segmentIndex ?? 0;
+	const seg = module.segments?.[idx] ?? module.segments?.[0];
+	if (seg) {
+		return seg;
+	}
+	return {
+		label: module.contextLabel,
+		content: module.context,
+		sourceFile: module.sourceFile,
+		baseLine: module.baseLine ?? 0,
+	};
 }
 
 /** Seeded Fisher-Yates shuffle of options that tracks where the correct answer landed. */
@@ -952,6 +1088,44 @@ function stripFences(s: string): string {
 
 function capitalize(s: string): string {
 	return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/**
+ * Best-effort: find the lines a fill-blank's surrounding code occupies inside the
+ * segment, so we can highlight them even when the model gave no usable lineRange.
+ * Anchors on the last non-empty line before the gap and the first after it.
+ * Returns a 1-indexed inclusive range (≥3 lines where possible), or undefined.
+ */
+export function deriveRangeFromCode(
+	content: string,
+	codeBefore: string,
+	codeAfter: string
+): LineRange | undefined {
+	const norm = (s: string) => s.trim();
+	const lines = content.split('\n');
+	const before = codeBefore.split('\n').map(norm).filter(Boolean);
+	const after = codeAfter.split('\n').map(norm).filter(Boolean);
+	const anchor = before[before.length - 1] ?? after[0];
+	if (!anchor) {
+		return undefined;
+	}
+	const startIdx = lines.findIndex((l) => norm(l).length > 0 && norm(l).includes(anchor));
+	if (startIdx === -1) {
+		return undefined;
+	}
+	let endIdx = startIdx;
+	const tail = after[0];
+	if (tail) {
+		const found = lines.findIndex((l, i) => i > startIdx && norm(l).includes(tail));
+		if (found !== -1) {
+			endIdx = found;
+		}
+	}
+	// Widen to at least 3 lines so the highlight is a block, not a sliver.
+	if (endIdx - startIdx < 2) {
+		endIdx = Math.min(lines.length - 1, startIdx + 2);
+	}
+	return { start: startIdx + 1, end: endIdx + 1 };
 }
 
 /** Slice context-relative lines (1-indexed inclusive) from the raw module context. */

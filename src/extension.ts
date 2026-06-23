@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import * as path from 'path';
 import { EnvironmentDetector } from './EnvironmentDetector';
 import { LLMService } from './LLMService';
 import { TeacherProvider } from './TeacherProvider';
@@ -29,6 +30,13 @@ export function activate(context: vscode.ExtensionContext) {
 	const env = EnvironmentDetector.detect();
 	const host = EnvironmentDetector.host();
 	console.log(`[VibeCheck] Activated in ${env} (host=${host})`);
+
+	// Derive the walkthrough id from THIS extension's runtime id rather than
+	// hard-coding the publisher.name. The package `name` differs per registry
+	// (Open VSX: `vibe-check` → `cognitra.vibe-check`; VS Code Marketplace:
+	// `vibe-check-cognitra` → `cognitra.vibe-check-cognitra`). A hard-coded id
+	// silently breaks the walkthrough on whichever build doesn't match.
+	const walkthroughId = `${context.extension.id}#vibeCheck.gettingStarted`;
 
 	const telemetry = Telemetry.init(context);
 	const FIRST_RUN_KEY = 'vibeCheck.firstRunActivated.v1';
@@ -104,8 +112,8 @@ export function activate(context: vscode.ExtensionContext) {
 			await vscode.commands.executeCommand(
 				'workbench.action.openWalkthrough',
 				{
-					category: 'cognitra.vibe-check#vibeCheck.gettingStarted',
-					step: 'cognitra.vibe-check#vibeCheck.gettingStarted#setup-provider',
+					category: walkthroughId,
+					step: `${walkthroughId}#setup-provider`,
 				},
 				false
 			);
@@ -176,8 +184,12 @@ export function activate(context: vscode.ExtensionContext) {
 			explicitCode?: string;
 			explicitFile?: string;
 			explicitRange?: { start: number; end: number };
+			/** Lines within explicitCode/file the questions should center on (e.g. an AI insertion). */
+			focusRange?: { start: number; end: number };
 			/** Auto-fired modules quiz the same code from multiple angles (one topic per lesson). */
 			mixed?: boolean;
+			/** 'tour' forces a multi-file codebase tour; 'file' just the active file; default 'auto'. */
+			scope?: 'auto' | 'tour' | 'file';
 		}
 	): Promise<void> => {
 		if (inFlight) {
@@ -192,14 +204,28 @@ export function activate(context: vscode.ExtensionContext) {
 
 		const startedAt = Date.now();
 		try {
-			const ctx = await gatherer.gather(topic, opts);
+			// For code modules with no explicit selection, steer away from files we
+			// just quizzed so successive modules tour the codebase instead of looping.
+			const avoidFiles =
+				topic === 'code' && !opts?.explicitCode ? fsrs.recentSourceFiles(8) : undefined;
+			const ctx = await gatherer.gather(topic, {
+				explicitCode: opts?.explicitCode,
+				explicitFile: opts?.explicitFile,
+				explicitRange: opts?.explicitRange,
+				focusRange: opts?.focusRange,
+				scope: opts?.scope,
+				avoidFiles,
+			});
 			if (token.cancelled) {
 				return;
 			}
-			const topicMix = opts?.mixed
-				? pickMixedTopics(sizeForContext(ctx.content.length).lessons)
-				: undefined;
-			const sizing = sizeForContext(ctx.content.length);
+			const contextChars = ctx.segments.reduce((n, s) => n + s.content.length, 0);
+			const isTour = ctx.segments.length > 1;
+			// Tour modules vary by file already; mixed-angle only applies to a single chunk.
+			const topicMix =
+				opts?.mixed && !isTour
+					? pickMixedTopics(sizeForContext(contextChars).lessons)
+					: undefined;
 			const source: 'manual' | 'auto-pulse' | 'selection' =
 				opts?.mixed ? 'auto-pulse' : opts?.explicitCode ? 'selection' : 'manual';
 			telemetry.track('module.generation_started', {
@@ -207,17 +233,15 @@ export function activate(context: vscode.ExtensionContext) {
 				track,
 				source,
 				mixed: !!opts?.mixed,
-				contextChars: ctx.content.length,
-				lessonCount: sizing.lessons,
-				questionsPerLesson: sizing.questionsPerLesson,
+				contextChars,
+				segments: ctx.segments.length,
+				lessonCount: isTour ? ctx.segments.length : sizeForContext(contextChars).lessons,
+				questionsPerLesson: sizeForContext(contextChars).questionsPerLesson,
 			});
 			const module = await teacher.generateModuleSkeleton({
 				topic,
 				track,
-				context: ctx.content,
-				contextLabel: ctx.label,
-				sourceFile: ctx.sourceFile,
-				baseLine: ctx.lineRange?.start ?? 0,
+				segments: ctx.segments,
 				topicMix,
 			});
 			if (token.cancelled) {
@@ -294,11 +318,62 @@ export function activate(context: vscode.ExtensionContext) {
 		await fsrs.setActiveTrack(track);
 	});
 
-	sidebar.setGenerateHandler(async (topic: Topic) => {
+	sidebar.setGenerateHandler(async (topic: Topic, genOpts) => {
 		if (!TOPICS.includes(topic)) {
 			return;
 		}
-		await generateModule(topic);
+		await generateModule(topic, { scope: genOpts?.scope });
+	});
+
+	sidebar.setPickFileHandler(async () => {
+		const folders = vscode.workspace.workspaceFolders;
+		if (!folders || folders.length === 0) {
+			vscode.window.showInformationMessage('Vibe Check: open a workspace folder to pick a file.');
+			return;
+		}
+		const root = folders[0].uri;
+		const include = new vscode.RelativePattern(
+			root,
+			'**/*.{ts,tsx,js,jsx,mjs,cjs,py,rs,go,java,kt,kts,cs,cpp,cc,cxx,c,h,hpp,rb,php,swift,dart,ex,exs,hs,scala,clj,lua,sh,bash,zsh}'
+		);
+		const exclude =
+			'**/{node_modules,dist,out,build,.next,.nuxt,.svelte-kit,.turbo,.cache,vendor,target,coverage,__pycache__,.venv,venv,env,bin,obj,.gradle,Pods,DerivedData}/**';
+		const uris = await vscode.workspace.findFiles(include, exclude, 500);
+		if (uris.length === 0) {
+			vscode.window.showInformationMessage('Vibe Check: no source files found to quiz on.');
+			return;
+		}
+		const items = uris
+			.map((uri) => ({
+				label: path.basename(uri.fsPath),
+				description: vscode.workspace.asRelativePath(uri),
+				uri,
+			}))
+			.sort((a, b) => a.description.localeCompare(b.description));
+		const choice = await vscode.window.showQuickPick(items, {
+			placeHolder: 'Pick a file to quiz on',
+			matchOnDescription: true,
+		});
+		if (!choice) {
+			return;
+		}
+		let content = '';
+		try {
+			content = new TextDecoder('utf-8').decode(await vscode.workspace.fs.readFile(choice.uri));
+		} catch {
+			vscode.window.showWarningMessage(`Vibe Check: couldn't read ${choice.label}.`);
+			return;
+		}
+		if (content.trim().length < 40) {
+			vscode.window.showInformationMessage('Vibe Check: that file is too small to quiz on.');
+			return;
+		}
+		await generateModule('code', {
+			explicitCode: content,
+			explicitFile: choice.uri.fsPath,
+			explicitRange: { start: 0, end: Math.max(0, content.split('\n').length - 1) },
+			scope: 'file',
+		});
 	});
 
 	sidebar.setLessonStartHandler(async (moduleId, lessonId): Promise<QuizSession | null> => {
@@ -469,12 +544,17 @@ export function activate(context: vscode.ExtensionContext) {
 			6000
 		);
 
-		const codeSnippet = sliceSnippet(ev.document, ev.lineRange.start, ev.lineRange.end);
+		// Quiz the WHOLE enclosing file, with the inserted lines marked as the
+		// focus — so the learner understands how the AI's code fits its
+		// surroundings, not just N orphaned lines. makeSegment windows large files
+		// around the focus so the inserted block is never the part that gets cut.
+		const fileText = ev.document.getText();
 		// Auto-fire = mix topic angles (code → security → architecture → tools → code-deep)
 		await generateModule('code', {
-			explicitCode: codeSnippet,
+			explicitCode: fileText,
 			explicitFile: ev.document.fileName,
-			explicitRange: ev.lineRange,
+			explicitRange: { start: 0, end: Math.max(0, ev.document.lineCount - 1) },
+			focusRange: ev.lineRange,
 			mixed: true,
 		});
 	});
@@ -543,7 +623,7 @@ export function activate(context: vscode.ExtensionContext) {
 			telemetry.track('walkthrough.opened', { source: 'command' });
 			await vscode.commands.executeCommand(
 				'workbench.action.openWalkthrough',
-				'cognitra.vibe-check#vibeCheck.gettingStarted',
+				walkthroughId,
 				false
 			);
 		}),
@@ -588,14 +668,6 @@ export async function deactivate(): Promise<void> {
 	} catch {
 		// Telemetry was never initialized — fine.
 	}
-}
-
-function sliceSnippet(doc: vscode.TextDocument, start: number, end: number): string {
-	const lastLine = doc.lineCount - 1;
-	const s = Math.max(0, Math.min(start, lastLine));
-	const e = Math.max(s, Math.min(end, lastLine));
-	const range = new vscode.Range(s, 0, e, doc.lineAt(e).text.length);
-	return doc.getText(range);
 }
 
 function describeCorrectAnswer(q: Question): string {

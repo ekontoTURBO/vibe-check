@@ -4,6 +4,23 @@ All notable changes to Vibe Check are documented here.
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0]
+
+The breadth release — modules now tour your whole codebase instead of drilling one snippet, and questions spread across the file instead of clustering on one spot.
+
+### Added
+- **Codebase tours.** A code module can now span **multiple files — one lesson per file** — so a single module walks you across several parts of the project instead of re-quizzing one chunk. New **TOUR CODEBASE** entry in the **+ NEW** picker.
+- **Pick a file.** New **PICK A FILE…** entry opens a quick-pick of your source files so you can aim a module at exactly the file you want to learn.
+- **Single-file walkthroughs.** When a module covers just one file, it's split into **regions** — lesson 1 covers the top, lesson 2 the middle, and so on — so the lessons cover the whole file rather than repeating the same part.
+- **Anti-repetition.** Successive code modules deliberately rotate onto files you haven't been quizzed on recently, so the app stops looping the same corner of the project.
+- **Auto-quiz now uses the enclosing file as context** with the AI's inserted lines marked as the focus — you learn how the new code fits its surroundings, not just the orphaned lines.
+- Distinct **stacked-files icon** + `tour · N files` label for tour modules in the module list, and the **pixel-art mascot** greeting (no more emoji).
+
+### Fixed
+- **Questions no longer cluster on one part of the code.** Each question in a lesson now must target a distinct, non-overlapping section, surveying the breadth of the snippet.
+- **Code highlighting now lands on the right lines.** Fill-blank questions were highlighting the wrong code (the model guesses line numbers); the highlight is now derived from the question's actual gap code, and a stale-highlight bug (showing the previous question's lines) is fixed.
+- **Marketplace build fixes.** The extension now derives its own id at runtime, so the **Get Started walkthrough opens** on the VS Code Marketplace build and telemetry reports the **real version** (it previously reported `dev`).
+
 ## [0.6.0]
 
 The flow release — modules open instantly playable, lessons chain into each other, and mastery gets rewarded.

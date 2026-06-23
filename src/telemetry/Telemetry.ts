@@ -27,7 +27,12 @@ export class Telemetry {
 	private readonly sessionStartedAt = Date.now();
 
 	private constructor(context: vscode.ExtensionContext) {
-		const extVersion = (vscode.extensions.getExtension('cognitra.vibe-check')?.packageJSON?.version ?? 'dev') as string;
+		// Read the version off THIS extension's own manifest. Looking it up by a
+		// hard-coded id breaks whenever the published `name` differs (Open VSX
+		// ships `cognitra.vibe-check`, the Marketplace ships
+		// `cognitra.vibe-check-cognitra`) — that made every Marketplace user
+		// report version "dev". `context.extension` is always the running one.
+		const extVersion = (context.extension?.packageJSON?.version ?? 'dev') as string;
 		this.consent = new TelemetryConsent(context);
 		this.identity = new TelemetryIdentity(context, extVersion);
 

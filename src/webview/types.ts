@@ -130,7 +130,8 @@ export type ClientMessage =
 	| { type: 'closeModule' }
 	| { type: 'openPicker' }
 	| { type: 'closePicker' }
-	| { type: 'newModule'; topic: Topic }
+	| { type: 'newModule'; topic: Topic; scope?: 'auto' | 'tour' | 'file' }
+	| { type: 'pickFileModule' }
 	| { type: 'deleteModule'; moduleId: string }
 	| { type: 'cancelGeneration' }
 	| { type: 'rateQuestion'; questionId: string; rating: 'up' | 'down' }

@@ -266,17 +266,36 @@ git push --tags
 | `Missing repository field` | Add `repository.url` to `package.json` |
 | `User is missing the publisher rights for this namespace` | Token doesn't belong to a member of the namespace, or namespace not yet created |
 
-### Adding VS Code Marketplace later
+### VS Code Marketplace — and the two-name reality ⚠️
 
-When you're ready for Microsoft Marketplace too:
+We ship to **both** registries, and they carry **different, permanent extension ids**:
 
-1. Take the Azure free trial: [azure.microsoft.com/free](https://azure.microsoft.com/free) — credit card required for verification, no charge
-2. Create Azure DevOps org at [aex.dev.azure.com/me](https://aex.dev.azure.com/me) — should now allow without subscription error
-3. Generate PAT (top-right avatar → Personal access tokens → New, scopes: Marketplace → Manage)
-4. Create publisher at [marketplace.visualstudio.com/manage](https://marketplace.visualstudio.com/manage) — same email as Azure DevOps, same name as Open VSX namespace if possible (otherwise add an alias)
-5. `vsce login <publisher-id>` then `vsce publish`
+| Registry | Package `name` | Extension id | Used by |
+|---|---|---|---|
+| Open VSX | `vibe-check` | `cognitra.vibe-check` | Antigravity, Cursor, Windsurf, VSCodium |
+| VS Code Marketplace | `vibe-check-cognitra` | `cognitra.vibe-check-cognitra` | official VS Code |
 
-The same VSIX works for both.
+An extension id is `publisher.name` and **cannot be renamed once published** — that's why the two listings diverged (the Marketplace upload used `vibe-check-cognitra`). The code no longer hard-codes the id: the walkthrough and telemetry version derive it at runtime from `context.extension.id` / `context.extension.packageJSON`, so the **same source behaves correctly under either name**.
+
+The catch: a registry matches updates by the id baked into the `.vsix`, so **each store needs its own package `name` at package time.** The committed default is `vibe-check` (Open VSX). For a Marketplace release you must temporarily flip the name.
+
+**Open VSX release** (default name — no change needed):
+```bash
+npm run check-types && npm run lint && node esbuild.js
+vsce package                       # vibe-check-X.Y.Z.vsix  (id: cognitra.vibe-check)
+ovsx publish vibe-check-X.Y.Z.vsix -p <ovsx-token>
+```
+
+**Marketplace release** (flip name → package → publish → restore):
+```bash
+# temporarily set "name": "vibe-check-cognitra" in package.json
+vsce package                       # vibe-check-cognitra-X.Y.Z.vsix (id: cognitra.vibe-check-cognitra)
+vsce publish                       # (after: vsce login cognitra)
+git checkout -- package.json       # restore the committed name
+```
+Do NOT publish a `vibe-check`-named vsix to the Marketplace or a `vibe-check-cognitra`-named vsix to Open VSX — that creates a *third*/*fourth* orphaned listing.
+
+Marketplace one-time setup: Azure DevOps org at [aex.dev.azure.com/me](https://aex.dev.azure.com/me) → PAT (scopes: Marketplace → Manage) → publisher `cognitra` at [marketplace.visualstudio.com/manage](https://marketplace.visualstudio.com/manage) → `vsce login cognitra`.
 
 ---
 

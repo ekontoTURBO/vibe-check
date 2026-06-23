@@ -52,6 +52,27 @@ export interface FillBlankQuestion extends BaseQuestion {
 export type Question = MultipleChoiceQuestion | CodeOrderQuestion | FillBlankQuestion;
 export type QuestionType = Question['type'];
 
+/**
+ * A single chunk of code a module quizzes on. Multi-file "tour" modules carry
+ * several segments (one per file); single-chunk modules carry one. Each lesson
+ * targets exactly one segment via {@link ModuleLesson.segmentIndex}, so a
+ * lesson's LLM call only ever ships its own segment — the module can span the
+ * whole codebase while per-call token cost stays bounded.
+ */
+export interface ModuleSegment {
+	label: string;
+	content: string;
+	sourceFile?: string;
+	/** Editor line (0-indexed) of this segment's first line, for mapping question line ranges back to the file. */
+	baseLine: number;
+	/**
+	 * Lines within this segment (1-indexed, content-relative) the questions
+	 * should center on — e.g. the exact block an AI just inserted. The rest of
+	 * the segment is context. Omitted when the whole segment is the subject.
+	 */
+	focusRange?: LineRange;
+}
+
 export interface ModuleLesson {
 	id: string;
 	index: number;
@@ -60,6 +81,8 @@ export interface ModuleLesson {
 	state: LessonState;
 	/** Per-lesson topic. Defaults to module.topic when omitted (manual single-topic modules). */
 	topic?: Topic;
+	/** Index into {@link Module.segments} this lesson covers. Defaults to 0 (single-segment modules). */
+	segmentIndex?: number;
 	questions?: Question[];
 	bestScore?: number;
 }
@@ -71,9 +94,20 @@ export interface Module {
 	topic: Topic;
 	track: Track;
 	lessons: ModuleLesson[];
+	/**
+	 * Code this module covers, one entry per lesson-targetable chunk. The source
+	 * of truth for question generation. Optional only for backward-compat:
+	 * modules persisted before segments existed synthesize a single segment from
+	 * the legacy {@link context}/{@link contextLabel}/{@link baseLine}/{@link sourceFile} fields.
+	 */
+	segments?: ModuleSegment[];
+	/** @deprecated Use {@link segments}. Kept so pre-segment modules still load. */
 	context: string;
+	/** @deprecated Use {@link segments}. */
 	contextLabel: string;
+	/** @deprecated Use {@link segments}. */
 	sourceFile?: string;
+	/** @deprecated Use {@link segments}. */
 	baseLine: number;
 	createdAt: number;
 	/** Lessons spanning multiple topics — set for auto-fired modules. */
@@ -95,6 +129,10 @@ export interface ModuleSummary {
 		bestScore?: number;
 	}>;
 	completedCount: number;
+	/** Distinct source files this module spans. >1 ⇒ a multi-file codebase tour. */
+	fileCount?: number;
+	/** Basename of the module's primary file, for the list subtitle (single-file modules). */
+	primaryFile?: string;
 }
 
 export interface StoredCard {

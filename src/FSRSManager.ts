@@ -83,6 +83,37 @@ export class FSRSManager {
 	}
 
 	/**
+	 * Source files covered by the most recently created modules, newest first,
+	 * deduped. Code-module generation passes these to the gatherer so it steers
+	 * onto fresh files instead of re-quizzing the same chunk every time.
+	 */
+	recentSourceFiles(limit = 8): string[] {
+		const out: string[] = [];
+		const seen = new Set<string>();
+		const modules = this.loadModules().sort((a, b) => b.createdAt - a.createdAt);
+		for (const m of modules) {
+			const paths =
+				m.segments && m.segments.length > 0
+					? m.segments.map((s) => s.sourceFile).filter((p): p is string => !!p)
+					: m.sourceFile
+						? [m.sourceFile]
+						: [];
+			for (const p of paths) {
+				const key = p.toLowerCase();
+				if (seen.has(key)) {
+					continue;
+				}
+				seen.add(key);
+				out.push(p);
+				if (out.length >= limit) {
+					return out;
+				}
+			}
+		}
+		return out;
+	}
+
+	/**
 	 * Lists modules. With no argument, returns ALL modules in the workspace
 	 * regardless of difficulty track (used for analytics / debug). With a
 	 * track argument, returns only modules whose `track` matches —
@@ -93,20 +124,34 @@ export class FSRSManager {
 		return this.loadModules()
 			.filter((m) => track === undefined || m.track === track)
 			.sort((a, b) => b.createdAt - a.createdAt)
-			.map((m) => ({
-				id: m.id,
-				title: m.title,
-				topic: m.topic,
-				track: m.track,
-				createdAt: m.createdAt,
-				lessons: m.lessons.map((l) => ({
-					index: l.index,
-					title: l.title,
-					state: l.state,
-					bestScore: l.bestScore,
-				})),
-				completedCount: m.lessons.filter((l) => l.state === 'completed').length,
-			}));
+			.map((m) => {
+				// Distinct files this module spans — drives the list icon/label so a
+				// multi-file tour reads differently from a single-file module.
+				const files = new Set(
+					(m.segments && m.segments.length > 0
+						? m.segments.map((s) => s.sourceFile)
+						: [m.sourceFile]
+					).filter((p): p is string => !!p)
+				);
+				const primary =
+					m.segments?.[0]?.sourceFile ?? m.sourceFile ?? undefined;
+				return {
+					id: m.id,
+					title: m.title,
+					topic: m.topic,
+					track: m.track,
+					createdAt: m.createdAt,
+					lessons: m.lessons.map((l) => ({
+						index: l.index,
+						title: l.title,
+						state: l.state,
+						bestScore: l.bestScore,
+					})),
+					completedCount: m.lessons.filter((l) => l.state === 'completed').length,
+					fileCount: files.size,
+					primaryFile: primary ? primary.split(/[\\/]/).pop() : undefined,
+				};
+			});
 	}
 
 	saveLessonQuestions(moduleId: string, lessonId: string, questions: Question[]): void {

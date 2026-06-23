@@ -21,9 +21,10 @@ Built for **Google Antigravity, Cursor, Windsurf, VSCodium, VS Code**, and any o
 
 You ship code an agent wrote. A week later, it breaks. You can't fix it because you never understood it. Vibe Check makes that impossible.
 
-- An agent inserts >5 lines? **A multi-lesson module spawns automatically** — 2-5 lessons, sized to the chunk of code.
-- Auto-fired modules quiz the same code from multiple angles: what does it do, security implications, where it fits in the architecture, what tools it touches.
-- You read each line, then prove it with closed-question quizzes (multiple choice, fill-in-the-blank, drag-to-reorder).
+- An agent inserts >5 lines? **A multi-lesson module spawns automatically** — quizzing the enclosing file with the AI's new lines as the focus, so you learn how it fits in.
+- **Tour your codebase.** Generate a module that spans **multiple files — one lesson per file** — so you learn across the project, not one snippet. Or **Pick a file** to aim a module at exactly what you want.
+- **No more looping.** Single-file modules are split into regions (top, middle, end), questions spread across distinct parts of the code, and successive modules rotate onto files you haven't seen.
+- You read each block, then prove it with closed-question quizzes (multiple choice, fill-in-the-blank, drag-to-reorder) — with the exact lines highlighted in your editor.
 - Pass with ≥80% to unlock the next lesson. Fail and you stay stuck — or skip with a streak hit.
 - Questions you answered live in a spaced-repetition queue. Tomorrow Vibe Check asks you the trickiest ones again.
 
@@ -72,12 +73,11 @@ Open the Extensions panel, search **Vibe Check**, click Install.
 
 ### VS Code
 
-Vibe Check is published to [Open VSX](https://open-vsx.org/), not Microsoft's Marketplace. To install in the official VS Code:
+Vibe Check is on the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=cognitra.vibe-check-cognitra) — open the Extensions panel, search **Vibe Check**, click Install.
 
-1. Download the latest `.vsix` from the [Open VSX page](https://open-vsx.org/extension/cognitra/vibe-check)
-2. In VS Code: **Extensions panel → "..." menu → Install from VSIX...** → pick the file
+> **Note:** on the Marketplace the extension id is `cognitra.vibe-check-cognitra`; on [Open VSX](https://open-vsx.org/extension/cognitra/vibe-check) (used by Antigravity / Cursor / Windsurf / VSCodium) it is `cognitra.vibe-check`. Same app, two registries.
 
-Or via terminal:
+Prefer a manual install? Download the latest `.vsix` from either listing and run **Extensions panel → "..." menu → Install from VSIX...**, or via terminal:
 
 ```bash
 code --install-extension vibe-check-X.Y.Z.vsix

@@ -28,8 +28,16 @@ function progressBar(progress: number, total: number): HTMLElement {
 
 function moduleRow(m: ModuleSummary, isActive: boolean): HTMLElement {
 	const completed = m.lessons.filter((l) => l.state === 'completed').length;
-	const iconKind: IconKind = topicIcon(m.topic);
+	// A multi-file code module is a "codebase tour" — give it its own icon + label
+	// so it doesn't read as a generic 'code' module in the list.
+	const isTour = m.topic === 'code' && (m.fileCount ?? 0) > 1;
+	const iconKind: IconKind = isTour ? 'files' : topicIcon(m.topic);
 	const color = TOPIC_ICON_COLOR[m.topic];
+	const subtitle = isTour
+		? `tour · ${m.fileCount} files`
+		: m.topic === 'code' && m.primaryFile
+			? m.primaryFile
+			: m.topic;
 
 	return h(
 		'div',
@@ -56,7 +64,7 @@ function moduleRow(m: ModuleSummary, isActive: boolean): HTMLElement {
 					h('div', { className: 'vc-module__title' }, m.title.toUpperCase()),
 					h('span', { className: `vc-track-chip vc-track-chip--${m.track}` }, TRACK_LABEL[m.track])
 				),
-				h('div', { className: 'vc-module__sub' }, m.topic),
+				h('div', { className: 'vc-module__sub' }, subtitle),
 				h(
 					'div',
 					{ className: 'vc-module__progress' },
@@ -90,7 +98,12 @@ export function renderHome(state: ViewState): HTMLElement {
 	const noWorkspace = !capabilities.hasWorkspaceFolder && !capabilities.hasActiveEditor;
 
 	const greeting = state.userName
-		? h('div', { className: 'vc-greeting' }, `HEY ${state.userName.toUpperCase()} 👋`)
+		? h(
+				'div',
+				{ className: 'vc-greeting' },
+				glitch('happy', 2),
+				h('span', { className: 'vc-greeting__text' }, `HEY ${state.userName.toUpperCase()}`)
+		  )
 		: null;
 
 	const head = h(

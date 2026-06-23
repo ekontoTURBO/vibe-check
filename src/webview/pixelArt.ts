@@ -302,6 +302,20 @@ const ICON_CAP = `
 ....00....
 `;
 
+/* Stacked sheets — three bars, reads cleanly as "multiple files / a tour" at 20px. 10x10. */
+const ICON_FILES = `
+..........
+.00000000.
+.00000000.
+..........
+.00000000.
+.00000000.
+..........
+.00000000.
+.00000000.
+..........
+`;
+
 /* Thumb up — outline 0, fill 1. 10x10. */
 const ICON_THUMB_UP = `
 ..........
@@ -339,6 +353,7 @@ export type IconKind =
 	| 'trophy'
 	| 'code'
 	| 'cap'
+	| 'files'
 	| 'thumbUp'
 	| 'thumbDown';
 
@@ -391,6 +406,10 @@ const ICON_REGISTRY: Record<IconKind, IconDef> = {
 	},
 	cap: {
 		art: ICON_CAP,
+		build: (color) => ({ '.': 'transparent', '0': color }),
+	},
+	files: {
+		art: ICON_FILES,
 		build: (color) => ({ '.': 'transparent', '0': color }),
 	},
 	thumbUp: {

@@ -1350,11 +1350,17 @@ button { font-family: inherit; }
 
 /* Personalized greeting on the home screen */
 .vc-greeting {
+	display: flex;
+	align-items: center;
+	gap: 8px;
 	margin: 10px 12px 2px;
 	font-family: var(--pixel);
 	font-size: 9px;
 	letter-spacing: 0.04em;
 	color: var(--vc-gold);
+}
+.vc-greeting__text {
+	line-height: 1.2;
 }
 
 /* ===========================================================
