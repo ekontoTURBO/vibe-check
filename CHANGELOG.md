@@ -4,6 +4,8 @@ All notable changes to Vibe Check are documented here.
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+> **A note on version numbers.** Vibe Check is early, pre-stable software (`0.x`). During its first weeks of building-in-public the version advanced unevenly; from `0.7.0` onward it increments normally. Treat anything before `1.0` as fast-moving and not API-stable.
+
 ## [0.7.0]
 
 The breadth release — modules now tour your whole codebase instead of drilling one snippet, and questions spread across the file instead of clustering on one spot.
