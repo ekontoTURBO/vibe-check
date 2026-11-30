@@ -168,21 +168,21 @@ If we ever add a field to an event, we will add it to the table below in the sam
 
 - Events are **batched** in memory + a local mirror in `globalState` (so a crash doesn't lose them).
 - A flush fires every 30 seconds, or as soon as 20 events are queued.
-- Each batch is sent as a single HTTPS POST to a Supabase REST endpoint.
-- The Supabase project's anon key is `INSERT`-only via Row Level Security — even if the key is extracted from the extension bundle, no one can read or modify any data.
-- On any non-2xx response or network error, the batch is dropped silently. We do **not** retry-loop on flaky networks.
+- Each event in a batch is sent over HTTPS to the Cloud Firestore REST API.
+- The Firebase web API key embedded in the extension can only **create** documents in the `telemetry` collection. Firestore security rules deny every read, update and delete, so even if the key is extracted from the extension bundle, no one can read or modify any data with it.
+- If the server rejects a batch, it is kept for one more attempt and then dropped. On a network error the batch is dropped silently. We do **not** retry-loop on flaky networks.
 - The maximum queue size is 200 events; beyond that, oldest events are dropped to keep memory bounded.
 
 ## Where the data lives
 
-- **Receiver**: a Supabase project owned by Vibe Check's maintainer.
-- **Database**: PostgreSQL. Single `events` table with `schema_version` for forward compatibility.
-- **Retention**: events older than 180 days are deleted by a scheduled cron job.
-- **Access**: only the maintainer has read access (via a separate service-role key kept locally and never embedded in the extension).
+- **Receiver**: a Google Cloud Firestore database in a Firebase project owned by Vibe Check's maintainer, hosted in the EU multi-region (`eur3`).
+- **Storage**: a single `telemetry` collection, one document per event, with `schema_version` for forward compatibility.
+- **Retention**: events older than 180 days are deleted.
+- **Access**: only the maintainer can read the data, using their own Google account on their own machine. No read credential is embedded in the extension.
 
-## Self-hosting / re-routing
+## Disabling transport
 
-If you want to point the extension at your own Supabase project, set `vibeCheck.telemetry.endpoint` to your `/rest/v1/events` URL. To hard-disable transport regardless of consent, set it to `disabled`.
+To hard-disable transport regardless of consent, set `vibeCheck.telemetry.endpoint` to `disabled`.
 
 ## Contact
 

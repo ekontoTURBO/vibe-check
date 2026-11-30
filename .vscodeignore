@@ -6,7 +6,6 @@ node_modules/**
 src/**
 handoff/**
 scripts/**
-supabase/**
 .claude/**
 .git/**
 .github/**

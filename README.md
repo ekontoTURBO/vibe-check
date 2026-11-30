@@ -193,7 +193,7 @@ API keys are stored encrypted in VS Code SecretStorage — they never sync to Se
 | `vibeCheck.modelProvider` | `auto` | Which backend to use (`copilot`, `antigravity`, `anthropic`, `gemini`, `openai`, `openrouter`, or `auto`) |
 | `vibeCheck.<provider>Model` | `""` | Per-provider model override — leave empty for sensible defaults |
 | `vibeCheck.telemetry.enabled` | `null` | `null` = ask once on first run; `true` = anonymous telemetry on; `false` = off |
-| `vibeCheck.telemetry.endpoint` | `""` | Power user — point at your own Supabase ingest URL, or set to `disabled` to hard-block transport |
+| `vibeCheck.telemetry.endpoint` | `""` | Set to `disabled` to hard-block telemetry transport regardless of consent |
 
 Open the Settings UI and search "vibe check" to see them all with descriptions.
 
