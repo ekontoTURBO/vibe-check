@@ -1,55 +1,14 @@
-/**
- * Standalone unit-test runner.
- *
- * The default `npm test` uses @vscode/test-electron, which launches a real
- * editor and can't run headless. These unit tests exercise pure logic
- * (providers, registry, fallback, JSON/prompt-injection parsing) with the
- * `vscode` module aliased to a lightweight stub, so they run in plain Node.
- *
- *   node scripts/run-tests.mjs
- */
-import esbuild from 'esbuild';
-import { fileURLToPath } from 'node:url';
-import path from 'node:path';
-import fs from 'node:fs';
+// Bundles src/test/*.test.ts (or the files named on the command line) and runs them in plain Node, without an editor.
 import { spawnSync } from 'node:child_process';
+import { readdirSync, rmSync } from 'node:fs';
+import { basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import esbuild from 'esbuild';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const testDir = path.join(root, 'src', 'test');
-const outDir = path.join(root, 'out-unit');
-const stub = path.join(testDir, 'stubs', 'vscode.ts');
-
-const entries = fs
-	.readdirSync(testDir)
-	.filter((f) => f.endsWith('.unit.test.ts'))
-	.map((f) => path.join(testDir, f));
-
-if (entries.length === 0) {
-	console.error('No *.unit.test.ts files found in', testDir);
-	process.exit(1);
-}
-
-fs.rmSync(outDir, { recursive: true, force: true });
-fs.mkdirSync(outDir, { recursive: true });
-
-await esbuild.build({
-	entryPoints: entries,
-	outdir: outDir,
-	bundle: true,
-	platform: 'node',
-	format: 'esm',
-	target: 'node20',
-	sourcemap: 'inline',
-	alias: { vscode: stub },
-	logLevel: 'warning',
-	outExtension: { '.js': '.mjs' },
-});
-
-const outFiles = fs
-	.readdirSync(outDir)
-	.filter((f) => f.endsWith('.mjs'))
-	.map((f) => path.join(outDir, f));
-
-console.log(`Running ${outFiles.length} unit test bundle(s)…\n`);
-const res = spawnSync(process.execPath, ['--test', ...outFiles], { stdio: 'inherit' });
-process.exit(res.status ?? 1);
+process.chdir(fileURLToPath(new URL('..', import.meta.url)));
+const named = process.argv.slice(2);
+const entryPoints = named.length ? named : readdirSync('src/test').filter((file) => file.endsWith('.test.ts')).map((file) => `src/test/${file}`);
+rmSync('out-unit', { recursive: true, force: true });
+await esbuild.build({ entryPoints, outdir: 'out-unit', bundle: true, platform: 'node', format: 'esm', target: 'node22', sourcemap: 'inline', loader: { '.md': 'text' }, outExtension: { '.js': '.mjs' }, logLevel: 'warning' });
+const files = entryPoints.map((file) => `out-unit/${basename(file, '.ts')}.mjs`);
+process.exit(spawnSync(process.execPath, ['--test', ...files], { stdio: 'inherit' }).status ?? 1);

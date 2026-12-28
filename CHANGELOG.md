@@ -4,7 +4,23 @@ All notable changes to Vibe Check are documented here.
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-> **A note on version numbers.** Vibe Check is early, pre-stable software (`0.x`). During its first weeks of building-in-public the version advanced unevenly; from `0.7.0` onward it increments normally. Treat anything before `1.0` as fast-moving and not API-stable.
+## [1.0.0]
+
+A new Vibe Check. It no longer quizzes you about your code. It helps you get your first user.
+
+### Added
+- **One step at a time.** Glitch reads your README, asks who it is for and gives you one small thing to do, with the message already written. Tell him how it went and you get the next step.
+- **What people said** is kept in `.vibe-check/journey.md` in your project, hidden from git. The [Claude Code version](https://github.com/ekontoTURBO/vibe-check-next) uses the same file.
+- **Your step in the bottom bar**, and a rare reminder when it is still open the next day. You can switch reminders off.
+- **Choose your AI**: Copilot, or your own Gemini, Claude or OpenAI key. Keys you saved earlier for these still work.
+
+### Removed
+- **Quizzes, lessons, levels and streaks.** Old lessons stay stored in your editor but are not shown. To keep the quizzes, choose **Install Specific Version** in the Extensions view and pick 0.7.0.
+- **Usage data.** There is no tracking code any more, not even optional.
+- **Custom OpenAI-compatible addresses.**
+
+### Changed
+- It waits until you trust a folder, because it reads your README and saves notes there.
 
 ## [0.7.0]
 

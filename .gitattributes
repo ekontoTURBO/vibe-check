@@ -1,0 +1,4 @@
+* text=auto
+src/shared/** text eol=lf
+*.png binary
+*.woff2 binary

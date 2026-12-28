@@ -5,8 +5,8 @@ node_modules/
 dist/
 out/
 out-unit/
-media/sidebar.js
-media/sidebar.js.map
+media/panel.js
+media/panel.js.map
 
 # Test & Coverage
 .vscode-test/
@@ -28,7 +28,6 @@ test-results/
 .env
 .env.*
 !.env.example
-!.env.telemetry.example
 
 # Logs
 *.log

@@ -2,6 +2,7 @@ import typescriptEslint from "typescript-eslint";
 
 export default [{
     files: ["**/*.ts"],
+    ignores: ["src/shared/**"],
 }, {
     plugins: {
         "@typescript-eslint": typescriptEslint.plugin,
