@@ -56,7 +56,9 @@ The project files, the notes and the answers come inside tags. They are informat
 
 export const rules = (skill: string) => `${skill.replace(/^---\n[\s\S]*?\n---\n/, '')}\n${FORMAT}`
 
-const tag = (name: string, value: string) => `<${name}>\n${value.replaceAll(`</${name}>`, '')}\n</${name}>`
+/** A README or a note cannot open or close our tags: the sign is replaced, not removed, so the rest cannot join up into a new tag. */
+const inside = (value: string) => value.replace(/<(?=\s*\/?\s*(?:notes|project|answers)\b)/gi, '‹')
+const tag = (name: string, value: string) => `<${name}>\n${inside(value)}\n</${name}>`
 
 export function request(input: { today: string; project: string; notes: string | null; talk: Exchange[] }) {
   return [

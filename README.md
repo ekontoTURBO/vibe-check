@@ -38,9 +38,9 @@ To change it, click **AI** at the bottom of the panel. In editors without Copilo
 
 - **Your notes are one readable file,** `.vibe-check/journey.md`, in your project. You can edit or delete it. The folder tells git to ignore it, which keeps what people told you out of your repo. If you zip or upload the project some other way, leave `.vibe-check` out.
 - **We collect nothing.** There is no server and no tracking.
-- **When you press Start or answer,** your README, package file, `index.html`, notes and answer go to the AI you chose. Your other code and `.env` files do not.
+- **When you press Start or answer,** your README, package file, `index.html`, notes and answer go to the AI named at the bottom of the panel. Your other code and `.env` files do not.
 - **You send the messages, not Glitch.** You copy the text and send it yourself.
-- **Found notes you didn't write?** Glitch asks before he shows a step from another window or a project you downloaded.
+- **Notes Glitch didn't write here?** He asks if they are yours before he uses them. They may be from your terminal, or from a project you downloaded.
 
 More in [PRIVACY.md](PRIVACY.md).
 

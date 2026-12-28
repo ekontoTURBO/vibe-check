@@ -8,17 +8,36 @@ declare function acquireVsCodeApi(): { postMessage(message: PanelMessage): void;
 const editor = acquireVsCodeApi();
 const app = document.getElementById('app')!;
 /** What is typed but not sent. Kept when the panel is closed, and when the answer could not be used. */
-let draft = String((editor.getState() as { draft?: string } | undefined)?.draft ?? '');
+let { draft = '', taken = '' } = (editor.getState() ?? {}) as { draft?: string; taken?: string };
 let last = '';
 
-const say = (type: Exclude<PanelMessage['type'], 'answer'>) => () => editor.postMessage({ type });
-
-function setDraft(text: string): void {
+/** `handedBack` is the unsent answer that the box already got back once, so deleting it there is final. */
+function setDraft(text: string, handedBack = taken): void {
 	draft = text;
-	editor.setState({ draft });
+	taken = handedBack;
+	editor.setState({ draft, taken });
 }
 
-const button = (label: string, type: Exclude<PanelMessage['type'], 'answer'>, look = '') =>
+const SENDS: PanelMessage['type'][] = ['answer', 'sent', 'notDone', 'other', 'retry'];
+const say = (type: PanelMessage['type']) => () => {
+	editor.postMessage({ type, text: draft });
+	if (SENDS.includes(type)) {
+		// From here on the extension keeps it, also when this panel is closed.
+		setDraft('', '');
+	}
+};
+
+function syncDraft({ phase, unsent }: State): void {
+	if (phase.kind === 'thinking' && draft && draft === unsent) {
+		setDraft('', '');
+	} else if (phase.kind === 'failed' && unsent && unsent !== taken) {
+		setDraft(draft || unsent, unsent);
+	} else if (!unsent && taken) {
+		setDraft(draft === taken ? '' : draft, '');
+	}
+}
+
+const button = (label: string, type: PanelMessage['type'], look = '') =>
 	h('button', { class: look, type: 'button', id: look === 'link' ? `link-${type}` : type, onclick: say(type) }, label);
 
 const scene = (mood: Mood, text: string) =>
@@ -26,8 +45,8 @@ const scene = (mood: Mood, text: string) =>
 
 function answerBox(label: string, placeholder: string): HTMLElement {
 	const send = () => {
-		if (area.value.trim()) {
-			editor.postMessage({ type: 'answer', text: area.value });
+		if (draft.trim()) {
+			say('answer')();
 		}
 	};
 	const area = h('textarea', { id: 'answer', rows: 2, placeholder, 'aria-label': label, maxlength: 8000 });
@@ -69,9 +88,9 @@ function body(state: State): (Node | false)[] {
 	}
 	if (screen.kind === 'unknown') {
 		return [
-			scene('idle', 'I found notes I did not write in this window.'),
+			scene('idle', 'I found notes I did not write here.'),
 			h('p', { class: 'lead' }, 'Maybe you made this step in your terminal, or it came with a project you downloaded. If you do not recognise it, do not follow it.'),
-			screen.step && h('div', { class: 'message' }, h('p', {}, screen.step.text), screen.step.message && h('p', {}, screen.step.message)),
+			screen.step && h('div', { class: 'message' }, h('p', {}, screen.step.text), screen.step.message && h('p', {}, screen.step.message), screen.step.done && h('p', {}, `Done when: ${screen.step.done}`)),
 			h('div', { class: 'row' }, button("Yes, it's mine", 'mine'), button('No, ignore it', 'ignore'), button('Show the notes', 'openNotes')),
 		].filter((one): one is HTMLDivElement => Boolean(one));
 	}
@@ -91,9 +110,12 @@ function body(state: State): (Node | false)[] {
 			h('p', { class: 'fine' }, 'Your README, package file, index.html and notes go to the AI you choose. Nothing goes to us.'),
 		];
 	}
-	if (phase.kind === 'asking') {
+	// After a failure the step screen has its own box. Any other question has to be shown again.
+	const isAboutStep = screen.kind === 'step' && 'question' in phase && phase.question.includes(screen.step.text);
+	if (phase.kind === 'asking' || (phase.kind === 'failed' && phase.question && !isAboutStep)) {
 		return [
-			scene(state.mood, state.say || 'One question first.'),
+			scene(trouble ? 'sad' : state.mood, trouble ? 'That did not work. Your answer is still here.' : state.say || 'One question first.'),
+			trouble,
 			warning && h('div', {}, warning),
 			h('h2', {}, 'Your answer'),
 			h('p', { class: 'step' }, phase.question),
@@ -148,10 +170,7 @@ function draw(state: State): void {
 	}
 	const before = last ? (JSON.parse(last) as State) : null;
 	last = text;
-	// An answer is used up once it led to a question or a new step. After a failure it stays in the box.
-	if (before?.phase.kind === 'thinking' && (state.phase.kind === 'asking' || state.phase.kind === 'idle')) {
-		setDraft('');
-	}
+	syncDraft(state);
 	const active = document.activeElement as HTMLElement | null;
 	const focused = active?.id;
 	const caret = active instanceof HTMLTextAreaElement ? active.selectionStart : null;
@@ -173,4 +192,4 @@ function draw(state: State): void {
 }
 
 window.addEventListener('message', (event: MessageEvent<State>) => draw(event.data));
-editor.postMessage({ type: 'ready' });
+say('ready')();

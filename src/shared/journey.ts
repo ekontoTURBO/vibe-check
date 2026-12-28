@@ -33,6 +33,10 @@ export const withoutContacts = (text: string) =>
 
 const clean = (text: string) => oneLine(withoutContacts(text))
 
+/** True when git ignores the whole folder. A later line such as "!journey.md" would bring a file back, so only the last rule counts. */
+export const hidesAll = (ignore: string | null) =>
+  (ignore ?? '').split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#')).at(-1) === '*'
+
 /** Where the text under a heading starts and ends. A "## " line inside a closed code block is not a heading. */
 function section(notes: string, name: string) {
   const found: { name: string; start: number; from: number }[] = []

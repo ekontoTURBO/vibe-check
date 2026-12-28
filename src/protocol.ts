@@ -17,7 +17,8 @@ export type Phase =
 	| { kind: 'thinking' }
 	| { kind: 'asking'; question: string }
 	| { kind: 'needsAi' }
-	| { kind: 'failed'; reason: string };
+	/** `question` is what the unsent answer was about, or "" when Start failed. */
+	| { kind: 'failed'; reason: string; question: string };
 
 export type Quote = { date: string; text: string };
 
@@ -29,6 +30,8 @@ export type State = {
 	/** Something the person has to know, such as notes that git may hold. */
 	warning: string;
 	mood: Mood;
+	/** Typed text of an answer that was sent but could not be used yet. It goes back into the box. */
+	unsent: string;
 	quotes: Quote[];
 	hasReminders: boolean;
 	/** Which AI would get the next request, or "" when there is none yet. */
@@ -40,13 +43,14 @@ export const PANEL_ACTIONS = [
 ] as const;
 
 export type PanelAction = (typeof PANEL_ACTIONS)[number];
-export type PanelMessage = { type: PanelAction } | { type: 'answer'; text: string };
+/** Every message may carry what is typed in the box, so a quick button does not lose it. */
+export type PanelMessage = { type: PanelAction | 'answer'; text: string };
 
 /** The panel only shows text, but what comes out of it is still checked. */
 export function asPanelMessage(value: unknown): PanelMessage | null {
 	const one = value as { type?: unknown; text?: unknown } | null | undefined;
-	if (one?.type === 'answer') {
-		return typeof one.text === 'string' ? { type: 'answer', text: one.text } : null;
+	if (typeof one?.text !== 'string' || !['answer', ...PANEL_ACTIONS].includes(one.type as string)) {
+		return null;
 	}
-	return PANEL_ACTIONS.includes(one?.type as PanelAction) ? { type: one?.type as PanelAction } : null;
+	return { type: one.type as PanelMessage['type'], text: one.text };
 }

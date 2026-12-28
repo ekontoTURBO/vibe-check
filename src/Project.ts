@@ -1,6 +1,7 @@
 // The only file that touches the person's project. It writes the notes and the file that hides them from git, nothing else.
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, readFile, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const FOLDER = '.vibe-check';
@@ -23,6 +24,20 @@ export interface ProjectFiles {
 }
 
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
+
+/** On Windows a virus scanner or another reader can hold the file for a moment. */
+async function replace(from: string, to: string): Promise<void> {
+	for (let attempt = 1; ; attempt += 1) {
+		try {
+			return await rename(from, to);
+		} catch (error) {
+			if (attempt === 5 || !['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+				throw error;
+			}
+			await new Promise((done) => setTimeout(done, attempt * 40));
+		}
+	}
+}
 
 export class Project implements ProjectFiles {
 	constructor(readonly root: string) {}
@@ -47,8 +62,9 @@ export class Project implements ProjectFiles {
 	async read(file: NoteFile): Promise<string | null> {
 		const path = await this.path(file);
 		try {
-			if ((await lstat(path)).size > MAX_NOTES) {
-				throw new Error('The notes are too big to read.');
+			const found = await lstat(path);
+			if (!found.isFile() || found.size > MAX_NOTES) {
+				throw new Error(`${path} is not a normal text file, so it is left alone.`);
 			}
 			return await readFile(path, 'utf8');
 		} catch (error) {
@@ -65,12 +81,24 @@ export class Project implements ProjectFiles {
 			return false;
 		}
 		await mkdir(join(this.root, FOLDER), { recursive: true });
-		try {
-			await writeFile(path, text, { encoding: 'utf8', flag: expected === null ? 'wx' : 'w' });
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-				return false;
+		if (expected === null) {
+			try {
+				await writeFile(path, text, { encoding: 'utf8', flag: 'wx' });
+				return true;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+					return false;
+				}
+				throw error;
 			}
+		}
+		// Written next to the old file first: a full disk or a crash then leaves the old notes whole.
+		const draft = `${path}.${randomBytes(6).toString('hex')}.tmp`;
+		try {
+			await writeFile(draft, text, { encoding: 'utf8', flag: 'wx' });
+			await replace(draft, path);
+		} catch (error) {
+			await rm(draft, { force: true });
 			throw error;
 		}
 		return true;

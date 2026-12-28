@@ -1,8 +1,8 @@
 // Everything that happens between "Start" and the next step, without knowing it runs in an editor.
-import type { Phase, Quote, Screen, State } from './protocol';
+import type { Quote, Screen, State } from './protocol';
 import { IGNORE, NOTES, type ProjectFiles } from './Project';
 import { parseReply, request, rules, SCHEMA } from './shared/coach';
-import { addSaid, applyChange, openDate, openStep, rungOf, sameStep, type Change, type Said } from './shared/journey';
+import { addSaid, applyChange, hidesAll, openDate, openStep, rungOf, sameStep, type Change, type Said } from './shared/journey';
 import { asNudged, nudge } from './shared/nudge';
 import type { Exchange, Mood, Step } from './shared/types';
 
@@ -53,9 +53,20 @@ export function quotesIn(notes: string): Quote[] {
 		.reverse();
 }
 
+/** What must survive a closed window: the talk since the last step, the open question, and an answer that was not used yet. */
+type Pending = { question: string; quick: string; typed: string };
+const answerOf = ({ quick, typed }: Pending) => [quick, typed].filter(Boolean).join(' ').slice(0, MAX_ANSWER);
+type Saved = { step: string; talk: Exchange[]; question: string; pending: Pending | null };
+
+const FRESH: Shown = { screen: { kind: 'loading' }, phase: { kind: 'idle' }, say: '', warning: '', mood: 'idle', unsent: '', quotes: [] };
+
 export class Guide {
-	private shown: Shown = { screen: { kind: 'loading' }, phase: { kind: 'idle' }, say: '', warning: '', mood: 'idle', quotes: [] };
+	private shown = FRESH;
 	private talk: Exchange[] = [];
+	private pending: Pending | null = null;
+	private isRestored = false;
+	/** Goes up when the project is switched off, so a request that is still running changes nothing any more. */
+	private run = 0;
 	private readonly now: () => number;
 
 	constructor(private readonly options: GuideOptions) {
@@ -71,36 +82,68 @@ export class Guide {
 	}
 
 	private show(change: Partial<Shown>): void {
-		this.shown = { ...this.shown, ...change };
+		this.shown = { ...this.shown, ...change, unsent: this.pending?.typed ?? '' };
 		this.options.onChange();
+	}
+
+	private get step(): Step | null {
+		return this.shown.screen.kind === 'step' ? this.shown.screen.step : null;
 	}
 
 	private trust(step: Step | null): PromiseLike<void> {
 		return this.options.memory.set(this.key('step'), JSON.stringify(step));
 	}
 
-	/** The notes are the single source of truth: the terminal version writes the same file. */
-	async refresh(): Promise<void> {
+	private keepTalk(question = ''): PromiseLike<void> {
+		const { talk, pending } = this;
+		const saved: Saved = { step: JSON.stringify(this.step), talk, question, pending };
+		return this.options.memory.set(this.key('talk'), talk.length || question || pending ? saved : undefined);
+	}
+
+	private restoreTalk(): void {
+		this.isRestored = true;
+		const saved = this.options.memory.get(this.key('talk')) as Saved | undefined;
+		if (!saved) {
+			return;
+		}
+		// A question about a step that is no longer open makes no sense, but an answer the person typed always counts.
+		const isSameStep = saved.step === JSON.stringify(this.step);
+		this.talk = isSameStep ? saved.talk : [];
+		this.pending = saved.pending;
+		if (saved.pending) {
+			this.show({ phase: { kind: 'failed', reason: 'Your last answer was not used yet.', question: saved.pending.question } });
+		} else if (isSameStep && saved.question) {
+			this.show({ phase: { kind: 'asking', question: saved.question } });
+		}
+	}
+
+	/**
+	 * The notes are the single source of truth: the terminal version writes the same file.
+	 * Answers the text of the notes when they may be used: they are ours, or there are none yet.
+	 */
+	async refresh(): Promise<{ notes: string | null } | null> {
 		const { project, memory } = this.options;
 		let screen: Screen;
 		let quotes: Quote[] = [];
+		let usable: { notes: string | null } | null = null;
 		try {
 			const isOff = Boolean(memory.get(this.key('off')));
 			const notes = isOff ? null : await project.read(NOTES);
 			if (isOff) {
 				screen = { kind: 'off' };
-			} else if (notes !== null) {
+			} else if (notes === null) {
+				screen = { kind: (await project.hasApp()) ? 'new' : 'noApp' };
+				usable = { notes };
+			} else {
 				const step = openStep(notes);
-				const trusted = memory.get(this.key('step'));
 				// Notes can arrive with a downloaded project, so nothing from notes that were not written here is shown as ours.
-				if (step ? trusted === JSON.stringify(step) : trusted) {
+				if (memory.get(this.key('step')) === JSON.stringify(step)) {
 					quotes = quotesIn(notes);
 					screen = step ? { kind: 'step', step, date: openDate(notes), savedAt: await project.changedAt(NOTES) } : { kind: 'between' };
+					usable = { notes };
 				} else {
 					screen = { kind: 'unknown', step };
 				}
-			} else {
-				screen = { kind: (await project.hasApp()) ? 'new' : 'noApp' };
 			}
 		} catch (error) {
 			screen = { kind: 'unreadable', reason: (error as Error).message };
@@ -108,28 +151,45 @@ export class Guide {
 		const before = this.shown.screen;
 		const stepOf = (one: Screen) => ('step' in one ? one.step : null);
 		const isNew = screen.kind !== before.kind || !sameStep(stepOf(screen), stepOf(before));
+		if (isNew && this.shown.phase.kind === 'asking') {
+			// The step was changed somewhere else, so the question that belonged to the old one goes.
+			this.talk = [];
+			this.shown = { ...this.shown, phase: { kind: 'idle' } };
+			await this.keepTalk();
+		}
 		this.show(isNew ? { screen, quotes, say: '', warning: '', mood: 'idle' } : { screen, quotes });
-	}
-
-	/** True when the notes may be used: they are ours, or there are none yet. */
-	private get isAllowed(): boolean {
-		return ['new', 'noApp', 'between', 'step'].includes(this.shown.screen.kind);
+		if (usable && !this.isRestored) {
+			this.restoreTalk();
+		}
+		return usable;
 	}
 
 	async start(): Promise<void> {
 		await this.ask();
 	}
 
-	async answer(text: string): Promise<void> {
-		const { screen, phase } = this.shown;
-		if (!text.trim() || phase.kind === 'thinking') {
+	/** The same answer once more, with what the box holds now. */
+	async retry(typed: string): Promise<void> {
+		if (this.pending && typed.trim() && this.shown.phase.kind !== 'thinking') {
+			this.pending = { ...this.pending, typed: typed.trim() };
+		}
+		await this.ask();
+	}
+
+	/** `quick` is the text of a button. What was typed goes along with it. */
+	async answer(typed: string, quick = ''): Promise<void> {
+		const { phase } = this.shown;
+		const text = typed.trim();
+		if (!(quick || text) || phase.kind === 'thinking') {
 			return;
 		}
-		const question = phase.kind === 'asking' ? phase.question : screen.kind === 'step' ? `Last time: ${screen.step.text} What happened?` : '';
+		const asked = phase.kind === 'asking' || phase.kind === 'failed' ? phase.question : '';
+		const question = asked || (this.step ? `Last time: ${this.step.text} What happened?` : '');
 		if (!question) {
 			return;
 		}
-		this.talk = [...this.talk, { question, answer: text.trim().slice(0, MAX_ANSWER) }].slice(-6);
+		// Takes the place of an answer that could not be used, so the AI never gets both.
+		this.pending = { question, quick, typed: text };
 		await this.ask();
 	}
 
@@ -141,7 +201,12 @@ export class Guide {
 	}
 
 	async setOff(isOff: boolean): Promise<void> {
+		this.run += 1;
+		this.talk = [];
+		this.pending = null;
 		await this.options.memory.set(this.key('off'), isOff || undefined);
+		await this.keepTalk();
+		this.shown = { ...this.shown, phase: { kind: 'idle' } };
 		await this.refresh();
 	}
 
@@ -162,31 +227,27 @@ export class Guide {
 		return due?.text ?? null;
 	}
 
-	private phase(phase: Phase): void {
-		this.show({ phase });
-	}
-
 	private async hideFromGit(hadNotes: boolean): Promise<string> {
 		const { project } = this.options;
 		const current = await project.read(IGNORE);
-		if (current?.split(/\r?\n/).some((line) => line.trim() === '*')) {
+		if (hidesAll(current)) {
 			return '';
 		}
 		await project.write(IGNORE, current ? `${current.trimEnd()}\n*\n` : '*\n', current);
 		// The notes are private, so without this file they are not written at all.
-		if (!(await project.read(IGNORE))?.split(/\r?\n/).some((line) => line.trim() === '*')) {
+		if (!hidesAll(await project.read(IGNORE))) {
 			throw new Error('The notes could not be hidden from git.');
 		}
 		return hadNotes ? GIT_WARNING : '';
 	}
 
 	/** What people said is kept at once, even when a question comes before the next step. */
-	private async saveSaid(said: Said, today: string): Promise<string> {
+	private async saveSaid(said: Said, started: Step | null, today: string): Promise<string> {
 		const { project } = this.options;
 		let warning = '';
 		for (let attempt = 0; attempt < 3 && said.length > 0; attempt += 1) {
 			const current = await project.read(NOTES);
-			if (current === null) {
+			if (current === null || !sameStep(openStep(current), started)) {
 				break;
 			}
 			warning ||= await this.hideFromGit(true);
@@ -220,39 +281,52 @@ export class Guide {
 		if (this.shown.phase.kind === 'thinking') {
 			return;
 		}
-		this.phase({ kind: 'thinking' });
+		const run = this.run;
 		let warning = '';
+		this.show({ phase: { kind: 'thinking' } });
 		try {
+			await this.keepTalk();
 			const { project, ai } = this.options;
 			const today = dayOf(this.now());
 			const system = rules(this.options.skill.replace(/\r\n/g, '\n'));
 			const facts = await project.facts();
+			const { pending } = this;
+			const talk = [...this.talk, ...(pending ? [{ question: pending.question, answer: answerOf(pending) }] : [])].slice(-6);
 			// When the terminal saved first, the same answer is worked out again on top of the newer notes, so neither is lost.
 			for (let attempt = 0; attempt < 3; attempt += 1) {
-				await this.refresh();
-				if (!this.isAllowed) {
+				const usable = await this.refresh();
+				if (!usable) {
 					// Changed by someone else while we were busy: the person has to say whether these notes are theirs first.
-					this.phase({ kind: 'idle' });
+					throw new AiError('Your notes were changed somewhere else while I was thinking.');
+				}
+				const { notes } = usable;
+				const started = notes === null ? null : openStep(notes);
+				const raw = await ai.complete({ system, user: request({ today, project: facts, notes, talk }), schema: SCHEMA });
+				if (run !== this.run) {
 					return;
 				}
-				const notes = await project.read(NOTES);
-				const reply = parseReply(await ai.complete({ system, user: request({ today, project: facts, notes, talk: this.talk }), schema: SCHEMA }));
+				const reply = parseReply(raw);
 				if (!reply) {
-					throw new AiError('The AI gave an answer I could not use. Try again.');
+					throw new AiError('The AI gave an answer I could not use.');
 				}
 				if ('question' in reply) {
-					warning ||= await this.saveSaid(reply.said, today);
+					warning ||= await this.saveSaid(reply.said, started, today);
+					this.talk = talk;
+					this.pending = null;
 					await this.refresh();
 					this.show({ say: reply.say, warning, mood: 'idle', phase: { kind: 'asking', question: reply.question } });
+					await this.keepTalk(reply.question);
 					this.options.onNews('I have one question for you.');
 					return;
 				}
-				const saved = await this.save(reply.change, notes === null ? null : openStep(notes), today);
+				const saved = await this.save(reply.change, started, today);
 				warning ||= saved.warning;
 				if (!saved.isSaved) {
 					continue;
 				}
 				this.talk = [];
+				this.pending = null;
+				await this.keepTalk();
 				await this.refresh();
 				const isFirstUser = reply.change.rung >= 4 && notes !== null && rungOf(notes) < 4;
 				const mood: Mood = isFirstUser ? 'win' : reply.change.outcome === 'done' ? 'happy' : 'idle';
@@ -260,10 +334,14 @@ export class Guide {
 				this.options.onNews(isFirstUser ? 'You have a first user! Your next step is ready.' : 'Your next step is ready.');
 				return;
 			}
-			throw new AiError('Your notes are being changed somewhere else. Your answer is kept here, so try again.');
+			throw new AiError('Your notes are being changed somewhere else.');
 		} catch (error) {
-			const reason = error instanceof AiError ? error.message : 'Something went wrong. Your answer is kept here.';
-			this.show({ warning, phase: error instanceof NoAiError ? { kind: 'needsAi' } : { kind: 'failed', reason } });
+			if (run !== this.run) {
+				return;
+			}
+			const reason = error instanceof AiError ? error.message : 'Something went wrong.';
+			const question = this.pending?.question ?? '';
+			this.show({ warning, phase: error instanceof NoAiError ? { kind: 'needsAi' } : { kind: 'failed', reason, question } });
 		}
 	}
 }

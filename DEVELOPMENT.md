@@ -43,6 +43,7 @@ Rules worth keeping:
 |---|---|---|
 | Safe storage | `vibeCheck.apiKey.<gemini, anthropic, openai>` | Keys, same names as before 1.0 |
 | `globalState` | `step:<folder>`, `nudge:<folder>`, `off:<folder>` | Which step is ours, last reminder, switched off |
+| `globalState` | `talk:<folder>` | Open question and an answer that was not used yet. Empty after each step |
 | `globalState` | `vibeCheck.hasMetGlitch` | The hello was shown |
 | `globalState` | `vibeCheck.cards.v3`, `.modules.v3`, `.progress.v3` | Lessons from before 1.0. Left alone |
 

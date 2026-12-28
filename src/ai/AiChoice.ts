@@ -8,9 +8,13 @@ const KEYED = Object.keys(SERVICES) as KeyedId[];
 const PLUGIN_PAGE = 'https://github.com/ekontoTURBO/vibe-check-next#claude-code';
 /** The same names earlier versions used, so nobody has to paste a key again. */
 const secretOf = (id: KeyedId) => `vibeCheck.apiKey.${id}`;
+const OLD_SECRETS = ['vibeCheck.apiKey.openrouter', 'vibeCheck.apiKey.antigravity'];
 const config = () => vscode.workspace.getConfiguration('vibeCheck');
 
 export class AiChoice implements Ai {
+	/** The AI named in the panel, so a request never goes to another one unseen. */
+	private shown: AiId | null = null;
+
 	constructor(private readonly secrets: vscode.SecretStorage) {}
 
 	private async builtIn(): Promise<vscode.LanguageModelChat | null> {
@@ -44,6 +48,7 @@ export class AiChoice implements Ai {
 
 	async name(): Promise<string> {
 		const id = await this.current();
+		this.shown = id;
 		return id === null ? '' : id === 'copilot' ? 'Copilot' : SERVICES[id].name;
 	}
 
@@ -51,6 +56,10 @@ export class AiChoice implements Ai {
 		const id = await this.current();
 		if (id === null) {
 			throw new NoAiError('No AI is set up yet.');
+		}
+		if (id !== this.shown) {
+			this.shown = id;
+			throw new AiError(`Your AI is now ${id === 'copilot' ? 'Copilot' : SERVICES[id].name}. Press Try again to use it.`);
 		}
 		if (id === 'copilot') {
 			return this.askCopilot(prompt);
@@ -147,7 +156,7 @@ export class AiChoice implements Ai {
 			prompt: `Kept in your editor's safe storage on this computer and sent only to ${name}.`,
 			password: true,
 			ignoreFocusOut: true,
-			validateInput: (value) => (/^\S{15,}$/.test(value.trim()) ? undefined : 'Paste the whole key, without spaces.'),
+			validateInput: (value) => (/^[\x21-\x7e]{15,}$/.test(value.trim()) ? undefined : 'Paste the whole key, without spaces or special characters.'),
 		});
 		if (!key) {
 			return false;
@@ -157,6 +166,6 @@ export class AiChoice implements Ai {
 	}
 
 	async forgetKeys(): Promise<void> {
-		await Promise.all(KEYED.map((id) => this.secrets.delete(secretOf(id))));
+		await Promise.all([...KEYED.map(secretOf), ...OLD_SECRETS].map((name) => this.secrets.delete(name)));
 	}
 }

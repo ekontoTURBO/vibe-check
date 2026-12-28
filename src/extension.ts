@@ -14,7 +14,7 @@ const USAGE_DATA = ['vibeCheck.telemetry.queue.v1', 'vibeCheck.telemetry.anonId.
 const EMPTY: ReturnType<typeof noFolder> = noFolder();
 
 function noFolder() {
-	return { screen: { kind: 'noFolder' as const }, phase: { kind: 'idle' as const }, say: '', warning: '', mood: 'idle' as const, quotes: [] };
+	return { screen: { kind: 'noFolder' as const }, phase: { kind: 'idle' as const }, say: '', warning: '', mood: 'idle' as const, unsent: '', quotes: [] };
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -22,6 +22,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	const config = () => vscode.workspace.getConfiguration('vibeCheck');
 	const hasReminders = () => config().get('reminders', true);
 	let guide: Guide | undefined;
+	/** Kept when folders change, so a running request and its answer are not lost. */
+	const guides = new Map<string, Guide>();
 	let folder: vscode.WorkspaceFolder | undefined;
 	let watcher: vscode.Disposable | undefined;
 	let aiName = '';
@@ -80,14 +82,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		draw();
 	}
 
-	/** The folder that already has notes, else the first one that looks like an app. */
+	/** The folder that already has notes, else the first one that looks like an app. Folders where it is switched off come last. */
 	async function findFolder(): Promise<vscode.WorkspaceFolder | undefined> {
 		const all = vscode.workspace.workspaceFolders?.filter((one) => one.uri.scheme === 'file') ?? [];
 		const looks = await Promise.all(all.map(async (one) => {
 			const project = new Project(one.uri.fsPath);
-			return (await project.changedAt(NOTES).catch(() => 0)) ? 2 : (await project.hasApp()) ? 1 : 0;
+			return context.globalState.get(`off:${one.uri.fsPath}`) ? -1 : (await project.changedAt(NOTES).catch(() => 0)) ? 2 : (await project.hasApp()) ? 1 : 0;
 		}));
-		return all[Math.max(0, looks.indexOf(Math.max(...looks) as 0 | 1 | 2))];
+		return all[Math.max(0, looks.indexOf(Math.max(...looks) as -1 | 0 | 1 | 2))];
 	}
 
 	async function openProject(): Promise<void> {
@@ -96,18 +98,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		guide = undefined;
 		folder = await findFolder();
 		if (folder) {
-			guide = new Guide({
-				project: new Project(folder.uri.fsPath),
+			const root = folder.uri.fsPath;
+			guide = guides.get(root) ?? new Guide({
+				project: new Project(root),
 				memory: { get: (key) => context.globalState.get(key), set: (key, value) => context.globalState.update(key, value) },
 				ai,
 				skill: SKILL,
 				onChange: draw,
 				onNews: (text) => {
-					if (!panel.isVisible) {
+					if (!panel.isVisible && guide === guides.get(root)) {
 						void tell(`Glitch: ${text}`, 'Open').then(undefined, report);
 					}
 				},
 			});
+			guides.set(root, guide);
 			const notes = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '.vibe-check/journey.md'));
 			const again = () => void refresh().catch(report);
 			watcher = vscode.Disposable.from(notes, notes.onDidChange(again), notes.onDidCreate(again), notes.onDidDelete(again));
@@ -128,15 +132,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			case 'openFolder': return void (await vscode.commands.executeCommand('vscode.openFolder'));
 			case 'chooseAi': {
 				const wasStuck = ['needsAi', 'failed'].includes(guide?.state.phase.kind ?? '');
-				return (await chooseAi()) && wasStuck ? guide?.start() : undefined;
+				return (await chooseAi()) && wasStuck ? guide?.retry(message.text) : undefined;
 			}
 			case 'toggleReminders': return void (await config().update('reminders', !hasReminders(), vscode.ConfigurationTarget.Global));
-			case 'start':
-			case 'retry': return guide?.start();
+			case 'start': return guide?.start();
+			case 'retry': return guide?.retry(message.text);
 			case 'answer': return guide?.answer(message.text);
-			case 'sent': return guide?.answer('I sent it, no answer yet.');
-			case 'notDone': return guide?.answer("I didn't do it.");
-			case 'other': return guide?.answer('I want to skip this one. Give me a different step.');
+			case 'sent': return guide?.answer(message.text, 'I sent it, no answer yet.');
+			case 'notDone': return guide?.answer(message.text, "I didn't do it.");
+			case 'other': return guide?.answer(message.text, 'I want to skip this one. Give me a different step.');
 			case 'mine': return guide?.accept();
 			case 'ignore':
 			case 'turnOff': return guide?.setOff(true);
@@ -184,6 +188,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			await refresh();
 			void vscode.window.showInformationMessage('Vibe Check forgot your AI keys.');
 		}),
+		// Copilot often starts later than we do. Some editors do not have this at all.
+		vscode.lm?.onDidChangeChatModels?.(() => void refresh().catch(report)) ?? { dispose() {} },
 		vscode.workspace.onDidChangeWorkspaceFolders(() => void openProject().catch(report)),
 		vscode.workspace.onDidChangeConfiguration((event) => {
 			if (event.affectsConfiguration('vibeCheck')) {
