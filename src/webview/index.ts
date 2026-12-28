@@ -90,7 +90,7 @@ function body(state: State): (Node | false)[] {
 		return [
 			scene('idle', 'I found notes I did not write here.'),
 			h('p', { class: 'lead' }, 'Maybe you made this step in your terminal, or it came with a project you downloaded. If you do not recognise it, do not follow it.'),
-			screen.step && h('div', { class: 'message' }, h('p', {}, screen.step.text), screen.step.message && h('p', {}, screen.step.message), screen.step.done && h('p', {}, `Done when: ${screen.step.done}`)),
+			screen.step && h('div', { class: 'message' }, h('p', {}, screen.step.text), Boolean(screen.step.about) && h('p', {}, screen.step.about!), screen.step.message && h('p', {}, screen.step.message), screen.step.done && h('p', {}, `Done when: ${screen.step.done}`)),
 			h('div', { class: 'row' }, button("Yes, it's mine", 'mine'), button('No, ignore it', 'ignore'), button('Show the notes', 'openNotes')),
 		].filter((one): one is HTMLDivElement => Boolean(one));
 	}
@@ -134,16 +134,17 @@ function body(state: State): (Node | false)[] {
 
 	const { step } = screen;
 	return [
-		scene(trouble ? 'sad' : state.mood, trouble ? 'That did not work. Your answer is still here.' : state.say || (step.message ? 'Send this one, then tell me what they said.' : 'Do this one, then tell me how it went.')),
+		scene(trouble ? 'sad' : state.mood, trouble ? 'That did not work. Your answer is still here.' : state.say || 'Do this one, then tell me how it went.'),
 		trouble,
 		warning && h('div', {}, warning),
 		h('h2', {}, 'Today'),
 		h('p', { class: 'step' }, step.text),
+		Boolean(step.about) && h('p', { class: 'fine' }, step.about!),
 		Boolean(step.message) && h('div', { class: 'message' }, h('p', { id: 'message' }, step.message), button('Copy', 'copy', 'copy')),
 		Boolean(step.done) && h('p', { class: 'fine' }, `Done when: ${step.done}`),
 		h('h2', {}, 'How did it go?'),
 		answerBox('How did it go?', 'They said…'),
-		h('div', { class: 'row' }, button('Sent, no reply yet', 'sent'), button("Didn't do it", 'notDone'), button('Different step', 'other')),
+		h('div', { class: 'row' }, button('Did it, no answer yet', 'sent'), button("Didn't do it", 'notDone'), button('Different step', 'other')),
 	].filter((one): one is HTMLElement => Boolean(one));
 }
 

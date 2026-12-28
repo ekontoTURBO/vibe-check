@@ -200,6 +200,11 @@ export class Guide {
 		}
 	}
 
+	/** Another project takes over: what this one still waits for is not saved any more. */
+	stop(): void {
+		this.run += 1;
+	}
+
 	async setOff(isOff: boolean): Promise<void> {
 		this.run += 1;
 		this.talk = [];

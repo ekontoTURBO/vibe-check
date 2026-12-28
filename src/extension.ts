@@ -138,7 +138,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			case 'start': return guide?.start();
 			case 'retry': return guide?.retry(message.text);
 			case 'answer': return guide?.answer(message.text);
-			case 'sent': return guide?.answer(message.text, 'I sent it, no answer yet.');
+			case 'sent': return guide?.answer(message.text, 'I did it, no answer yet.');
 			case 'notDone': return guide?.answer(message.text, "I didn't do it.");
 			case 'other': return guide?.answer(message.text, 'I want to skip this one. Give me a different step.');
 			case 'mine': return guide?.accept();
