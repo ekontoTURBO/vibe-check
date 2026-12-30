@@ -1,12 +1,13 @@
 // Everything that happens between "Start" and the next step, without knowing it runs in an editor.
 import type { Quote, Screen, State } from './protocol';
 import { IGNORE, NOTES, type ProjectFiles } from './Project';
-import { parseReply, request, rules, SCHEMA } from './shared/coach';
+import { parseReply, request, rules, SCHEMA, SCHEMA_WITH_HOW } from './shared/coach';
 import { addSaid, applyChange, hidesAll, openDate, openStep, rungOf, sameStep, type Change, type Said } from './shared/journey';
 import { asNudged, nudge } from './shared/nudge';
-import type { Exchange, Mood, Step } from './shared/types';
+import type { Exchange, Feedback, Mood, Step } from './shared/types';
 
-const MAX_ANSWER = 8000;
+/** Room for ten minutes of talk that was written down. */
+const MAX_ANSWER = 20_000;
 const MAX_QUOTES = 5;
 const GIT_WARNING =
 	'Your notes were not hidden from git until now. If you use git, run "git rm -r --cached .vibe-check" and commit. Older commits can still hold them.';
@@ -30,6 +31,8 @@ export interface GuideOptions {
 	memory: Memory;
 	ai: Ai;
 	skill: string;
+	/** For a screen that leads the person through a step and shows feedback on how it went. */
+	canLead?: boolean;
 	now?: () => number;
 	/** Something was drawn differently. */
 	onChange(): void;
@@ -42,6 +45,13 @@ type Shown = Omit<State, 'hasReminders' | 'ai'>;
 const dayOf = (time: number) => {
 	const day = new Date(time);
 	return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+};
+
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+/** So a step does not send anyone to a place that is closed. */
+const timeOf = (time: number) => {
+	const day = new Date(time);
+	return `${DAYS[day.getDay()]}, ${String(day.getHours()).padStart(2, '0')}:${String(day.getMinutes()).padStart(2, '0')}`;
 };
 
 /** The newest things people said, for showing. Reads only lines in the form both versions write. */
@@ -58,7 +68,7 @@ type Pending = { question: string; quick: string; typed: string };
 const answerOf = ({ quick, typed }: Pending) => [quick, typed].filter(Boolean).join(' ').slice(0, MAX_ANSWER);
 type Saved = { step: string; talk: Exchange[]; question: string; pending: Pending | null };
 
-const FRESH: Shown = { screen: { kind: 'loading' }, phase: { kind: 'idle' }, say: '', warning: '', mood: 'idle', unsent: '', quotes: [] };
+const FRESH: Shown = { screen: { kind: 'loading' }, phase: { kind: 'idle' }, say: '', warning: '', mood: 'idle', unsent: '', quotes: [], feedback: null };
 
 export class Guide {
 	private shown = FRESH;
@@ -288,12 +298,12 @@ export class Guide {
 		}
 		const run = this.run;
 		let warning = '';
-		this.show({ phase: { kind: 'thinking' } });
+		this.show({ phase: { kind: 'thinking' }, feedback: null });
 		try {
 			await this.keepTalk();
-			const { project, ai } = this.options;
+			const { project, ai, canLead = false } = this.options;
 			const today = dayOf(this.now());
-			const system = rules(this.options.skill.replace(/\r\n/g, '\n'));
+			const system = rules(this.options.skill.replace(/\r\n/g, '\n'), { canLead });
 			const facts = await project.facts();
 			const { pending } = this;
 			const talk = [...this.talk, ...(pending ? [{ question: pending.question, answer: answerOf(pending) }] : [])].slice(-6);
@@ -306,7 +316,7 @@ export class Guide {
 				}
 				const { notes } = usable;
 				const started = notes === null ? null : openStep(notes);
-				const raw = await ai.complete({ system, user: request({ today, project: facts, notes, talk }), schema: SCHEMA });
+				const raw = await ai.complete({ system, user: request({ today, time: timeOf(this.now()), project: facts, notes, talk }), schema: canLead ? SCHEMA_WITH_HOW : SCHEMA });
 				if (run !== this.run) {
 					return;
 				}
@@ -314,12 +324,13 @@ export class Guide {
 				if (!reply) {
 					throw new AiError('The AI gave an answer I could not use.');
 				}
+				const feedback: Feedback | null = reply.feedback ?? null;
 				if ('question' in reply) {
 					warning ||= await this.saveSaid(reply.said, started, today);
 					this.talk = talk;
 					this.pending = null;
 					await this.refresh();
-					this.show({ say: reply.say, warning, mood: 'idle', phase: { kind: 'asking', question: reply.question } });
+					this.show({ say: reply.say, warning, mood: 'idle', feedback, phase: { kind: 'asking', question: reply.question } });
 					await this.keepTalk(reply.question);
 					this.options.onNews('I have one question for you.');
 					return;
@@ -335,7 +346,7 @@ export class Guide {
 				await this.refresh();
 				const isFirstUser = reply.change.rung >= 4 && notes !== null && rungOf(notes) < 4;
 				const mood: Mood = isFirstUser ? 'win' : reply.change.outcome === 'done' ? 'happy' : 'idle';
-				this.show({ say: isFirstUser ? `You have a first user! ${reply.say}`.trim() : reply.say, warning, mood, phase: { kind: 'idle' } });
+				this.show({ say: isFirstUser ? `You have a first user! ${reply.say}`.trim() : reply.say, warning, mood, feedback, phase: { kind: 'idle' } });
 				this.options.onNews(isFirstUser ? 'You have a first user! Your next step is ready.' : 'Your next step is ready.');
 				return;
 			}

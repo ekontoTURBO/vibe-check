@@ -1,5 +1,5 @@
 // What the extension sends to the side panel, and what the panel may ask for.
-import type { Mood, Step } from './shared/types';
+import type { Feedback, Mood, Step } from './shared/types';
 
 export type Screen =
 	| { kind: 'loading' }
@@ -33,6 +33,8 @@ export type State = {
 	/** Typed text of an answer that was sent but could not be used yet. It goes back into the box. */
 	unsent: string;
 	quotes: Quote[];
+	/** On the last conversation, when the answer told how it went. */
+	feedback: Feedback | null;
 	hasReminders: boolean;
 	/** Which AI would get the next request, or "" when there is none yet. */
 	ai: string;

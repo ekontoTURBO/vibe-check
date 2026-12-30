@@ -8,11 +8,13 @@ const good: Record<KeyedId, object> = {
 	gemini: { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'thinking', thought: true }, { text: '{"a":1}' }] } }] },
 	anthropic: { stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: 'x' }, { type: 'text', text: '{"a":1}' }] },
 	openai: { choices: [{ finish_reason: 'stop', message: { content: '{"a":1}' } }] },
+	mistral: { choices: [{ finish_reason: 'stop', message: { content: [{ type: 'thinking', thinking: [] }, { type: 'text', text: '{"a":1}' }] } }] },
 };
 const cutOff: Record<KeyedId, object> = {
 	gemini: { candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: '{"a"' }] } }] },
 	anthropic: { stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"a"' }] },
 	openai: { choices: [{ finish_reason: 'length', message: { content: '{"a"' } }] },
+	mistral: { choices: [{ finish_reason: 'length', message: { content: '{"a"' } }] },
 };
 const send = (status: number, body: unknown, seen: { url?: string; init?: RequestInit } = {}) =>
 	(async (url: string, init: RequestInit) => {

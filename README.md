@@ -27,6 +27,7 @@ You use your own, so there is no account and nothing to pay us.
 |---|---|
 | **Copilot** | Copilot in VS Code. No key. |
 | **Gemini** | A key from [Google AI Studio](https://aistudio.google.com/app/apikey). There is a free plan. |
+| **Mistral** | A key from [Mistral](https://console.mistral.ai/api-keys). It needs credit. |
 | **Claude** | An API key with credit from [Anthropic](https://platform.claude.com/settings/keys). A Claude subscription does not include one. |
 | **OpenAI** | An API key with credit from [OpenAI](https://platform.openai.com/api-keys). A ChatGPT subscription does not include one. |
 

@@ -90,14 +90,16 @@
             "copilot",
             "gemini",
             "anthropic",
-            "openai"
+            "openai",
+            "mistral"
           ],
           "enumDescriptions": [
             "The first one that is ready: Copilot, then your own keys",
             "Copilot in VS Code",
             "Gemini with your own key",
             "Claude with your own API key",
-            "OpenAI with your own API key"
+            "OpenAI with your own API key",
+            "Mistral with your own API key"
           ],
           "default": "auto",
           "order": 2,

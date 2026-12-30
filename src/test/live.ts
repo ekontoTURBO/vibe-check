@@ -7,7 +7,7 @@ import { Project } from '../Project';
 import SKILL from '../shared/SKILL.md';
 import { setup } from './helpers';
 
-const KEYS: Record<KeyedId, string | undefined> = { gemini: process.env.GEMINI_API_KEY, anthropic: process.env.ANTHROPIC_API_KEY, openai: process.env.OPENAI_API_KEY };
+const KEYS: Record<KeyedId, string | undefined> = { gemini: process.env.GEMINI_API_KEY, anthropic: process.env.ANTHROPIC_API_KEY, openai: process.env.OPENAI_API_KEY, mistral: process.env.MISTRAL_API_KEY };
 
 for (const id of Object.keys(KEYS) as KeyedId[]) {
 	test(`${SERVICES[id].name}: start, answer, come back`, { skip: !KEYS[id] && 'no key', concurrency: true }, async () => {

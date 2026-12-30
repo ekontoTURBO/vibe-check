@@ -14,7 +14,7 @@ const USAGE_DATA = ['vibeCheck.telemetry.queue.v1', 'vibeCheck.telemetry.anonId.
 const EMPTY: ReturnType<typeof noFolder> = noFolder();
 
 function noFolder() {
-	return { screen: { kind: 'noFolder' as const }, phase: { kind: 'idle' as const }, say: '', warning: '', mood: 'idle' as const, unsent: '', quotes: [] };
+	return { screen: { kind: 'noFolder' as const }, phase: { kind: 'idle' as const }, say: '', warning: '', mood: 'idle' as const, unsent: '', quotes: [], feedback: null };
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {

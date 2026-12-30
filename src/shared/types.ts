@@ -1,6 +1,12 @@
 // Copied by scripts/sync-shared.mjs. Change it in vibe-check-next, not here.
 /** `about` says who or where exactly, and why. It is left out when there is nothing to add, as in notes from before it existed. */
-export type Step = { text: string; done: string; message: string; about?: string }
+export type Step = { text: string; done: string; message: string; about?: string; how?: How }
+
+/** How to do a step, for a screen that can lead someone through it. `where` and `hours` belong to `place`. */
+export type How = { kind: 'visit' | 'talk' | 'message' | 'home'; actions: string[]; opener: string; pitch: string; mayRecord: string; place: string; where: string; hours: string }
+
+/** What went well in a real conversation and what to do differently next time. */
+export type Feedback = { good: string; better: string; heard: string }
 
 /** What the notes file holds now, as far as drawing needs it. */
 export type View =

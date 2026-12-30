@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { AiError, NoAiError, quotesIn } from '../Guide';
 import { asPanelMessage } from '../protocol';
+import { parseReply, placeIn } from '../shared/coach';
+import { applyChange, mergeNotes, openStep, pastSteps } from '../shared/journey';
 import { NOW, question, reply, setup, STEP } from './helpers';
 
 const HOUR = 3_600_000;
@@ -276,4 +278,54 @@ test('saving leaves no draft files and a folder in place of the notes is left al
 	mkdirSync(join(one.root, NOTES));
 	await one.guide.refresh();
 	assert.equal(kind(one), 'unreadable');
+});
+
+const HOW_STEP = {
+	kind: 'visit', actions: ['Buy a coffee.', 'Ask for the owner.'], opener: 'Dzień dobry, czy zastałem właściciela?', pitch: 'Gość przykłada telefon i ma pieczątkę.', mayRecord: 'Mogę nagrać? AI zrobi mi z tego notatki.',
+	place: 'Kafo', where: 'Siemińskiego 14, Gliwice', hours: 'Mo-Fr 08:00-21:00', good: '', better: '', heard: '', findTag: '', findTown: '',
+};
+const change = (more: object = {}) => {
+	const reply = parseReply(JSON.stringify({ say: '', question: '', built: 'Stamp cards', audience: 'cafés', rung: 2, rungReason: 'x', outcome: 'none', outcomeNote: '', said: [], status: [], users: -1, paying: -1, step: 'Visit Kafo and show the stand', about: 'Close to you.', message: '', doneWhen: 'you asked for the owner.', ...HOW_STEP, ...more }));
+	assert.ok(reply && 'change' in reply);
+	return reply.change;
+};
+
+test('how to do a step survives the notes, and goes when a step without it takes over', () => {
+	const notes = applyChange(null, change(), '2026-12-30');
+	assert.deepEqual(openStep(notes), change().step);
+	assert.ok(notes.indexOf('## How to do it') < notes.indexOf('## What people said'));
+	const later = applyChange(notes, change({ kind: '', step: 'Ask a friend', outcome: 'done', outcomeNote: 'The owner was away.', better: 'Ask when they are back.' }), '2026-12-31');
+	assert.doesNotMatch(later, /How to do it|Siemińskiego/);
+	assert.deepEqual(pastSteps(later), [{ date: '2026-12-31', text: 'Visit Kafo and show the stand', outcome: 'done', note: 'The owner was away. Next time: Ask when they are back.' }]);
+});
+
+test('an older version that leaves "How to do it" behind does not mix it into its own step', () => {
+	const notes = applyChange(null, change(), '2026-12-30').replace('Visit Kafo and show the stand Done', 'Write to Anna Done');
+	assert.equal(openStep(notes)?.text, 'Write to Anna');
+	assert.equal(openStep(notes)?.how, undefined);
+	const again = applyChange(notes, change({ step: 'Visit Fika', place: 'Fika' }), '2026-12-31');
+	assert.equal(again.match(/## How to do it/g)?.length, 1);
+	assert.equal(openStep(again)?.how?.place, 'Fika');
+});
+
+test('two sides that both changed the step keep the guide of the one that wins', () => {
+	const base = applyChange(null, change(), '2026-12-30');
+	const mine = applyChange(base, change({ step: 'Visit Fika', place: 'Fika', outcome: 'done' }), '2026-12-31');
+	const theirs = applyChange(base, change({ step: 'Visit Bezova', place: 'Bezova', outcome: 'done' }), '2026-12-31');
+	const step = openStep(mergeNotes(base, mine, theirs));
+	assert.deepEqual([step?.text, step?.how?.place], ['Visit Bezova', 'Bezova']);
+});
+
+test('only a plain kind of business can be looked up', () => {
+	const ask = (findTag: string, more: object = {}) => placeIn(JSON.stringify({ findTag, findTown: 'Gliwice, Poland', step: '', question: '', ...more }));
+	assert.deepEqual(ask('amenity=cafe'), { tag: 'amenity=cafe', town: 'Gliwice, Poland' });
+	assert.equal(ask('amenity=cafe"];node(1);out;'), null);
+	assert.equal(ask('amenity=cafe', { step: 'Visit Kafo' }), null);
+	assert.equal(ask('amenity=cafe', { findTown: '' }), null);
+	assert.equal(placeIn('no json'), null);
+});
+
+test('the words of the maker do not count as what people said', () => {
+	const said = [{ who: 'you', what: '"Gliwice"' }, { who: 'The maker', what: 'x' }, { who: 'a barista', what: '"nie ma go"' }, { who: 'your friend', what: 'tried it' }];
+	assert.deepEqual(change({ said }).said.map(({ who }) => who), ['a barista', 'your friend']);
 });

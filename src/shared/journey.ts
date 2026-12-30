@@ -1,7 +1,7 @@
 // Copied by scripts/sync-shared.mjs. Change it in vibe-check-next, not here.
 // Reads and edits .vibe-check/journey.md as plain text. No model output is written as is:
 // each change is one line added to, or replaced in, the person's own file.
-import type { Step } from './types'
+import type { How, Step } from './types'
 
 export type Said = { who: string; what: string }[]
 
@@ -18,6 +18,8 @@ export type Change = {
   /** How many use it and how many pay, or -1 when nobody knows. */
   users: number
   paying: number
+  /** What to do differently next time, remembered with the step it is about. */
+  better?: string
   step: Step
 }
 
@@ -25,6 +27,7 @@ const OPEN = 'Open step'
 const SAID = 'What people said'
 const PAST = 'Past steps'
 const STATUS = 'Status'
+const HOW = 'How to do it'
 const EMPTY = `# First user journey\n\n- Built: \n- For: \n- Rung: \n\n## ${OPEN}\n\n## ${SAID}\n\n## ${PAST}\n`
 const FENCE = /^```[^\n]*\n([\s\S]*?)\n```\s*$/m
 
@@ -87,6 +90,25 @@ function setField(notes: string, name: string, value: string) {
   return last ? `${notes.slice(0, at)}\n${text}${notes.slice(at)}` : notes.replace(/^# .*$/m, title => `${title}\n\n${text}`)
 }
 
+const HOW_LINES = [['place', 'Place'], ['where', 'Address'], ['hours', 'Open'], ['opener', 'Say first'], ['pitch', 'Then say'], ['mayRecord', 'Before recording']] as const
+const KINDS = ['visit', 'talk', 'message', 'home'] as const
+
+/** In a section of its own, so versions that do not know it leave it alone. It names its step, because those also leave it behind. */
+const howText = (step: string, how: How) => [
+  `For: ${oneLine(step)}`, `Kind: ${how.kind}`,
+  ...HOW_LINES.flatMap(([key, label]) => (how[key] ? [`${label}: ${oneLine(how[key])}`] : [])),
+  ...how.actions.map(action => `- ${oneLine(action)}`),
+].join('\n')
+
+function howOf(notes: string, step: string): How | null {
+  const text = body(notes, HOW)
+  const line = (label: string) => new RegExp(`^${label}: *(.+)$`, 'm').exec(text)?.[1]?.trim() ?? ''
+  const kind = KINDS.find(one => one === line('Kind'))
+  if (!kind || line('For') !== step) return null
+  const [place, where, hours, opener, pitch, mayRecord] = HOW_LINES.map(([, label]) => line(label)) as [string, string, string, string, string, string]
+  return { kind, actions: [...text.matchAll(/^- (.+)$/gm)].map(([, action]) => action!.trim()), opener, pitch, mayRecord, place, where, hours }
+}
+
 export function openStep(notes: string): Step | null {
   const raw = body(unix(notes), OPEN)
   if (!raw || /^\(?(none|nothing|-)\b[^\n]*\)?$/i.test(raw)) return null
@@ -95,7 +117,8 @@ export function openStep(notes: string): Step | null {
   const text = oneLine(raw.replace(FENCE, '').replace(/^About:.*$/m, '').replace(/^\s*-?\s*\d{4}-\d{2}-\d{2}:\s*/, ''))
   if (!text) return null
   const [, before, done] = /^(.*?)\s*Done when:?\s*(.*)$/i.exec(text) ?? [null, text, '']
-  return { text: before || text, done: done ?? '', message, ...(about && { about }) }
+  const how = howOf(unix(notes), before || text)
+  return { text: before || text, done: done ?? '', message, ...(about && { about }), ...(how && { how }) }
 }
 
 /** Facts about where the project stands, and the day they were checked, or "". */
@@ -109,12 +132,15 @@ const numberIn = (notes: string, name: string) => {
   return found === undefined ? null : Number(found)
 }
 
-/** Finished steps, the newest first. */
-export const doneSteps = (notes: string) =>
+/** Every step that is behind them, the newest first. `note` is what happened. */
+export const pastSteps = (notes: string) =>
   body(unix(notes), PAST).split('\n').flatMap(line => {
-    const [, date, text, outcome] = /^- (\d{4}-\d{2}-\d{2}): (.+?)[\s:]+(not done|done|skipped|replaced by a newer step)[.,]/.exec(line) ?? []
-    return outcome === 'done' ? [{ date: date!, text: text! }] : []
+    const [, date, text, outcome, note] = /^- (\d{4}-\d{2}-\d{2}): (.+?)[\s:]+(not done|done|skipped|replaced by a newer step)[.,]\s*(.*)$/.exec(line) ?? []
+    return date ? [{ date, text: text!, outcome: outcome!, note: note! }] : []
   }).reverse()
+
+/** Finished steps, the newest first. */
+export const doneSteps = (notes: string) => pastSteps(notes).flatMap(({ date, text, outcome }) => (outcome === 'done' ? [{ date, text }] : []))
 
 /** What really happened so far. Steps and people are counted in the notes, not estimated. */
 export function progressOf(notes: string) {
@@ -189,7 +215,7 @@ type Parts = Map<string, { title: string; text: string }>
 function partsOf(notes: string): Parts {
   const parts: Parts = new Map()
   for (const { title, from, to } of sections(notes)) {
-    const known = [STATUS, OPEN, SAID, PAST].find(name => name.toLowerCase() === title.toLowerCase()) ?? title
+    const known = [STATUS, OPEN, HOW, SAID, PAST].find(name => name.toLowerCase() === title.toLowerCase()) ?? title
     let key = known
     while (parts.has(key)) key += '+'
     parts.set(key, { title: known, text: notes.slice(from, to).trim() })
@@ -213,7 +239,7 @@ export function mergeNotes(base: string, mine: string, theirs: string): string {
     const [was, ours, news] = [before, left, right].map(side => side.get(key)?.text)
     const newerStatus = (statusOf(here).checked > statusOf(there).checked ? ours : news)
     const text = [SAID, PAST].includes(title) ? joinLines(was ?? '', ours ?? '', news ?? '')
-      : (changed(was, ours, news) ?? { value: title === OPEN ? news : title === STATUS ? newerStatus : joinLines(was ?? '', ours ?? '', news ?? '') }).value
+      : (changed(was, ours, news) ?? { value: title === OPEN || title === HOW ? news : title === STATUS ? newerStatus : joinLines(was ?? '', ours ?? '', news ?? '') }).value
     return text === undefined ? [] : [`## ${title}\n${text ? `\n${text}\n` : ''}`]
   })
   let notes = `${[joinTop(old, here, there), ...parts].join('\n\n').trimEnd()}\n`
@@ -226,6 +252,16 @@ export function mergeNotes(base: string, mine: string, theirs: string): string {
   return owners.some(isSent) ? notes : markSent(notes, null)
 }
 
+/** Right below the open step. Without one, what belonged to the last step goes. */
+function setHow(notes: string, text: string) {
+  const at = section(notes, HOW)
+  const rest = at ? notes.slice(0, at.start) + notes.slice(at.to) : notes
+  if (!text) return rest
+  const { to } = section(rest, OPEN)!
+  const after = rest.slice(to)
+  return `${rest.slice(0, to).trimEnd()}\n\n## ${HOW}\n\n${text}\n${after ? `\n${after}` : ''}`
+}
+
 export function applyChange(current: string | null, change: Change, today: string): string {
   let notes = markSent(current ?? EMPTY, null)
   const before = openStep(notes)
@@ -236,13 +272,15 @@ export function applyChange(current: string | null, change: Change, today: strin
   notes = setField(notes, 'Paying', change.paying >= 0 ? String(change.paying) : '')
   notes = setStatus(notes, change.status.map(clean).filter(Boolean), today)
   notes = addSaid(notes, change.said, today)
-  const { text, done, message, about } = change.step
+  const { text, done, message, about, how } = change.step
   // An open step never vanishes without a trace, also when the answer was about another one.
   const isReplaced = change.outcome === 'none' && before?.text !== oneLine(text)
   if (before && (change.outcome !== 'none' || isReplaced)) {
     const outcome = isReplaced ? 'replaced by a newer step' : change.outcome
-    notes = addLines(notes, PAST, [`- ${today}: ${before.text} ${outcome}. ${clean(change.outcomeNote)}`.trim()])
+    const lesson = change.better && !isReplaced ? ` Next time: ${clean(change.better)}` : ''
+    notes = addLines(notes, PAST, [`- ${today}: ${before.text} ${outcome}. ${clean(change.outcomeNote)}${lesson}`.trim()])
   }
   const fence = message ? `\n\n\`\`\`\n${unix(message).replace(/```/g, "'''").trim()}\n\`\`\`` : ''
-  return replaceBody(notes, OPEN, `${today}: ${oneLine(text)}${done ? ` Done when: ${oneLine(done)}` : ''}${about ? `\n\nAbout: ${oneLine(about)}` : ''}${fence}`)
+  notes = replaceBody(notes, OPEN, `${today}: ${oneLine(text)}${done ? ` Done when: ${oneLine(done)}` : ''}${about ? `\n\nAbout: ${oneLine(about)}` : ''}${fence}`)
+  return setHow(notes, how ? howText(text, how) : '')
 }

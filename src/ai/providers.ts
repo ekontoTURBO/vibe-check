@@ -1,7 +1,7 @@
 // One request to the AI service whose key the person gave us. Keys go only to that service, in a header, never in a web address.
 import { AiError } from '../Guide';
 
-export type KeyedId = 'gemini' | 'anthropic' | 'openai';
+export type KeyedId = 'gemini' | 'anthropic' | 'openai' | 'mistral';
 export type Prompt = { system: string; user: string; schema: object };
 
 type Service = {
@@ -81,6 +81,32 @@ export const SERVICES: Record<KeyedId, Service> = {
 		read: (reply) => {
 			const [one] = reply.choices ?? [];
 			return one?.finish_reason === 'stop' ? one.message?.content ?? null : null;
+		},
+	},
+	mistral: {
+		name: 'Mistral',
+		keyUrl: 'https://console.mistral.ai/api-keys',
+		defaultModel: 'mistral-5-flash',
+		detail: 'A French company. Needs an API key with credit.',
+		request: (prompt, model, key) => ({
+			url: 'https://api.mistral.ai/v1/chat/completions',
+			headers: { Authorization: `Bearer ${key}` },
+			body: {
+				model,
+				max_tokens: MAX_TOKENS,
+				reasoning_effort: 'low',
+				messages: [{ role: 'system', content: prompt.system }, { role: 'user', content: prompt.user }],
+				response_format: { type: 'json_schema', json_schema: { name: 'next_step', strict: true, schema: prompt.schema } },
+			},
+		}),
+		read: (reply) => {
+			const [one] = reply.choices ?? [];
+			const content = one?.message?.content;
+			if (one?.finish_reason !== 'stop') {
+				return null;
+			}
+			// With thinking on, the answer comes as parts, and only the text parts are the answer.
+			return typeof content === 'string' ? content : (content ?? []).filter((part: { type: string }) => part.type === 'text').map((part: { text?: string }) => part.text ?? '').join('');
 		},
 	},
 };
