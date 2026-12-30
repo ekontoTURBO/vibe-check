@@ -2,7 +2,7 @@
   "name": "vibe-check",
   "displayName": "Vibe Check",
   "description": "You built something. Get the one next thing to do to get your first user.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "cognitra",
   "license": "MIT",
   "icon": "media/icon.png",

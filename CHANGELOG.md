@@ -4,6 +4,16 @@ All notable changes to Vibe Check are documented here.
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0]
+
+### Added
+- **Who a step is for, and why them.** Under the step you can now see details such as the address, the reason for this person, or a link, when the notes have them.
+- **Where your project stands.** Your notes keep a short list of facts with their source and date, so a step does not ask for something you already did.
+- Notes written by the [Claude Code version](https://github.com/ekontoTURBO/vibe-check-next) 0.2, including those shared with a phone, open here without losing anything.
+
+### Changed
+- "Sent, no reply yet" is now "Did it, no answer yet", because not every step is a message.
+
 ## [1.0.0]
 
 A new Vibe Check. It no longer quizzes you about your code. It helps you get your first user.
